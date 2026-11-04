@@ -3,6 +3,8 @@
  */
 
 const KSY_PREFIX = 'ksy:';
+/** 「部品」フラグ（他のスキーマから型として使う専用で、パーサー選択に出さない）の保存キー */
+const KSY_PART_PREFIX = 'ksy-part:';
 
 /** 保存結果 */
 export interface SaveResult {
@@ -49,6 +51,21 @@ export function loadKsy(name: string): string | null {
  */
 export function deleteKsy(name: string): void {
     localStorage.removeItem(KSY_PREFIX + name);
+    localStorage.removeItem(KSY_PART_PREFIX + name);
+}
+
+/** スキーマが「部品」か */
+export function isKsyPart(name: string): boolean {
+    return localStorage.getItem(KSY_PART_PREFIX + name) === '1';
+}
+
+/** スキーマの「部品」フラグを設定する */
+export function setKsyPart(name: string, part: boolean): void {
+    if (part) {
+        localStorage.setItem(KSY_PART_PREFIX + name, '1');
+    } else {
+        localStorage.removeItem(KSY_PART_PREFIX + name);
+    }
 }
 
 /**
@@ -81,7 +98,10 @@ export function renameKsy(oldName: string, newName: string): SaveResult {
     }
     const result = saveKsy(newName, content);
     if (result.success) {
+        // 「部品」フラグも新しい名前に引き継ぐ（deleteKsy で消える前に読む）
+        const part = isKsyPart(oldName);
         deleteKsy(oldName);
+        setKsyPart(newName, part);
     }
     return result;
 }

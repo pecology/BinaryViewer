@@ -7,11 +7,15 @@ export type DisplayRadix = 'auto' | 10 | 16;
 
 export interface InterpretOptions {
     radix?: DisplayRadix;
+    /** 文字列の表示に使う文字コード。指定がなければスキーマどおり（構造ビューの文字コード選択） */
+    encoding?: string;
 }
 
 export interface BinaryInterpretType {
     toString(): string;
     interpret(bytes: Uint8Array, options?: InterpretOptions): string;
+    /** 表示オプションを反映した型の表示名（文字コードを切り替えた文字列など）。なければ toString() を使う */
+    describe?(options?: InterpretOptions): string;
 }
 
 /**

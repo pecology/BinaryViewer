@@ -467,11 +467,53 @@ body.column-resizing {
   height: 80vh;
 }
 
-.array-table-hint {
+.array-table-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 16px;
   border-bottom: 1px solid #eee;
+}
+
+.array-table-hint {
+  flex: 1;
   color: #666;
   font-size: 12px;
+}
+
+.array-table-toolbar button {
+  padding: 3px 10px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.array-table-toolbar button:hover {
+  border-color: #1a73e8;
+  background: #e8f0fe;
+}
+
+/* パーサー管理の「部品」チェックと、一覧の「部品」の印 */
+.ksy-part-toggle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: #666;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ksy-part-badge {
+  padding: 0 4px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  color: #888;
+  font-size: 10px;
+  vertical-align: 1px;
 }
 
 .array-table-scroll {

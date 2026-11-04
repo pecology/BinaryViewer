@@ -1,15 +1,16 @@
 import './style.css'
 import { parseKsySchema, parseBinary } from './ksy/DynamicParser.ts'
 import { convertSchemaTextToCsv, convertSchemaTextToYaml } from './ksy/CsvSchema.ts'
-import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportAllKsy, importKsy, renameKsy } from './ksyStorage.ts'
+import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportAllKsy, importKsy, renameKsy, isKsyPart, setKsyPart } from './ksyStorage.ts'
 import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, type ParserType } from './extensionMapping.ts'
 import { getBuiltinParsers, getBuiltinParser } from './parserRegistry.ts'
 import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
 import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, type SchemaTreeNode } from './schemaTree.ts'
 import { attachTooltip } from './tooltip.ts'
+import { setSchemaMetaId, toYamlScalar } from './ksy/SchemaMeta.ts'
 import { openArrayTable } from './arrayTable.ts'
 import type { BinaryRange } from './BinaryRange.ts'
-import type { DisplayRadix } from './BinaryInterpretType.ts'
+import type { DisplayRadix, InterpretOptions } from './BinaryInterpretType.ts'
 
 // 現在読み込んでいるバイナリデータ（編集可能）
 // パース時は editableData.buffer でArrayBufferとして渡す
@@ -43,6 +44,21 @@ function loadValueRadix(): DisplayRadix {
     } catch {
         return 'auto';
     }
+}
+
+// 構造ツリーでの文字列の表示に使う文字コード（空なら各スキーマの encoding どおり。localStorage に保存）
+const STRING_ENCODING_STORAGE_KEY = 'display:string-encoding';
+let stringEncoding = (() => {
+    try {
+        return localStorage.getItem(STRING_ENCODING_STORAGE_KEY) ?? '';
+    } catch {
+        return '';
+    }
+})();
+
+/** 構造ツリー・Hex のツールチップ・表で値を表示するときの表示オプション */
+function getInterpretOptions(): InterpretOptions {
+    return { radix: valueRadix, encoding: stringEncoding || undefined };
 }
 
 interface DumpLogRecord {
@@ -165,7 +181,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       </div>
     </div>
     <div class="panel structure-panel" data-column="structure">
-            <h3>構造 <span class="structure-controls"><input id="structure-search-input" type="search" placeholder="構造を検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
+            <h3>構造 <span class="structure-controls"><input id="structure-search-input" type="search" placeholder="構造を検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
       <div class="details-wrapper"></div>
     </div>
   </div>
@@ -188,6 +204,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
           <div class="ksy-edit-panel">
             <div class="ksy-edit-header">
               <input type="text" id="ksy-save-name" placeholder="スキーマ名" />
+              <label class="ksy-part-toggle" title="他のスキーマから型として使う部品にする（パーサー選択に出さない）"><input type="checkbox" id="ksy-part-checkbox"> 部品</label>
               <div class="ksy-edit-buttons">
                 <button id="ksy-save-btn" title="保存">💾 保存</button>
                 <button id="ksy-delete-btn" title="削除">🗑️ 削除</button>
@@ -215,16 +232,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                     <select id="ksy-gui-endian" style="padding: 4px;">
                         <option value="le">Little Endian (le)</option>
                         <option value="be">Big Endian (be)</option>
-                    </select>
-                    <label for="ksy-gui-encoding" style="font-weight: bold; font-size: 13px; margin-left: 12px;">文字コード（str・strz 型のみ）:</label>
-                    <select id="ksy-gui-encoding" style="padding: 4px;" title="str / strz の既定の文字コード（meta.encoding）">
-                        <option value="UTF-8">UTF-8</option>
-                        <option value="SJIS">Shift_JIS (SJIS)</option>
-                        <option value="ASCII">ASCII</option>
-                        <option value="EUC-JP">EUC-JP</option>
-                        <option value="UTF-16LE">UTF-16LE</option>
-                        <option value="UTF-16BE">UTF-16BE</option>
-                        <option value="ISO-8859-1">ISO-8859-1 (Latin-1)</option>
                     </select>
                 </div>
                 <h4 style="margin: 0 0 8px 0; font-size: 13px; color: #333;">Fields (seq)</h4>
@@ -280,7 +287,8 @@ function updateParserSelect(selectedValue?: string): void {
 
     // 保存済みKSYスキーマを、名前の「-」区切りで階層表示する。
     // <optgroup> は入れ子にできないため、最上位の階層を <optgroup> にし、それより下はインデントで表す
-    const tree = buildSchemaTree(listKsyNames());
+    // 「部品」のスキーマ（他のスキーマから型として使う専用）はパーサー選択に出さない
+    const tree = buildSchemaTree(listKsyNames().filter(name => !isKsyPart(name)));
     const ungrouped = tree.filter(node => node.children.length === 0);
     if (ungrouped.length > 0) {
         select.append(createSchemaOptgroup('KSYスキーマ', ungrouped));
@@ -312,7 +320,7 @@ function createSchemaOptgroup(label: string, nodes: SchemaTreeNode[]): HTMLOptGr
             option.value = `ksy:${node.name}`;
             option.title = node.name;
             option.dataset.treeLabel = `${indent}📄 ${node.label}`;
-            option.dataset.fullLabel = `📄 ${node.name}`;
+            option.dataset.shortLabel = `📄 ${node.label}`;
             option.textContent = option.dataset.treeLabel;
         } else {
             option.value = '';
@@ -325,15 +333,17 @@ function createSchemaOptgroup(label: string, nodes: SchemaTreeNode[]): HTMLOptGr
 }
 
 /**
- * 選択中のスキーマだけフルネームで表示する
- * （閉じたプルダウンには選択肢の文字列がそのまま出るため、末尾の名前だけだとどの階層か分からない）
+ * 選択中のスキーマは、インデントを外した末尾の名前だけで表示する（閉じたプルダウンにそのまま出るため）
+ * どの階層のものかは、プルダウンにマウスを乗せるとフルネームで分かるようにする
  */
 function syncParserOptionLabels(): void {
     const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
     for (const option of select.options) {
         if (option.dataset.treeLabel === undefined) continue;
-        option.textContent = option.selected ? option.dataset.fullLabel! : option.dataset.treeLabel;
+        option.textContent = option.selected ? option.dataset.shortLabel! : option.dataset.treeLabel;
     }
+    const selected = select.selectedOptions[0];
+    select.title = selected?.dataset.treeLabel !== undefined ? selected.title : '';
 }
 
 // 初期化時にパーサーセレクトを更新
@@ -431,6 +441,12 @@ function updateKsySchemaList(): void {
         if (node.name !== undefined) {
             row.className = 'ksy-list-item';
             row.dataset.name = node.name;
+            if (isKsyPart(node.name)) {
+                const badge = document.createElement('span');
+                badge.className = 'ksy-part-badge';
+                badge.textContent = '部品';
+                row.append(' ', badge);
+            }
             row.title = `${node.name}（ダブルクリックまたは F2 で名前を変更）`;
             // クリックでフォーカスを受け取れるようにし、F2 で名前変更できるようにする
             row.tabIndex = 0;
@@ -481,6 +497,7 @@ function updateKsySchemaList(): void {
 
             textArea.value = content;
             saveNameInput.value = name;
+            document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = isKsyPart(name);
             // 選択状態を表示
             list.querySelectorAll('.ksy-list-item').forEach(i => i.classList.remove('selected'));
             item.classList.add('selected');
@@ -551,6 +568,11 @@ function renameSchema(oldName: string, newName: string): boolean {
         alert(`名前を変更できませんでした: ${result.error}`);
         return false;
     }
+    // パーサーの id は保存名にそろえる
+    const renamedContent = loadKsy(newName);
+    if (renamedContent !== null) {
+        saveKsy(newName, setSchemaMetaId(renamedContent, newName));
+    }
 
     replaceParserInMappings(`ksy:${oldName}`, `ksy:${newName}`);
     updateExtMappingInfo();
@@ -592,8 +614,19 @@ function renameSchema(oldName: string, newName: string): boolean {
     return true;
 }
 
+// 「部品」チェック: 保存済みのスキーマならすぐ反映する（未保存なら保存したときに反映）
+document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.addEventListener('change', (e) => {
+    const name = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
+    if (!name || !hasKsy(name)) return;
+    setKsyPart(name, (e.target as HTMLInputElement).checked);
+    updateParserSelect();
+    updateKsySchemaList();
+});
+
 /** モーダルを開く */
 function openKsyModal(): void {
+    const editingName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
+    document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = !!editingName && isKsyPart(editingName);
     updateKsySchemaList();
     ksyModal.style.display = 'flex';
 }
@@ -625,6 +658,7 @@ document.addEventListener('keydown', (e) => {
 
 document.querySelector<HTMLButtonElement>('#ksy-new-btn')!.addEventListener('click', () => {
     document.querySelector<HTMLInputElement>('#ksy-save-name')!.value = '';
+    document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = false;
     document.querySelector<HTMLTextAreaElement>('#ksyText')!.value = NEW_KSY_TEMPLATE;
     const tabGui = document.querySelector<HTMLButtonElement>('#ksy-tab-gui');
     if (tabGui && tabGui.classList.contains('active') && typeof (window as any).syncYamlToGui === 'function') {
@@ -709,21 +743,13 @@ attachTooltip(document.querySelector<HTMLElement>('#hex-table')!, (target) => {
     // 先頭はファイル全体なので除く
     const deepest = ranges.length > 1 ? ranges[ranges.length - 1] : null;
     if (!deepest) return null;
-    const value = deepest.interpret({ radix: valueRadix });
+    const value = deepest.interpret(getInterpretOptions());
     const body = [value && `値: ${value}`, deepest.doc].filter(Boolean).join('\n\n');
     return { anchor: cell, content: { title: deepest.name, body } };
 });
 
-// 値の表示形式（既定 / 10進 / 16進）の切り替え。再パースはせず構造ツリーだけ描き直す
-const valueRadixSelect = document.querySelector<HTMLSelectElement>('#value-radix-select')!;
-valueRadixSelect.value = String(valueRadix);
-valueRadixSelect.addEventListener('change', () => {
-    valueRadix = valueRadixSelect.value === '10' ? 10 : valueRadixSelect.value === '16' ? 16 : 'auto';
-    try {
-        localStorage.setItem(VALUE_RADIX_STORAGE_KEY, String(valueRadix));
-    } catch {
-        // 保存できなくても、このページを開いている間は切り替えが有効
-    }
+/** 表示オプションを変えたとき、再パースはせず構造ツリーだけ描き直す（開閉とスクロール位置は保つ） */
+function redrawStructureTree(): void {
     if (!currentParseResult) return;
 
     const wrapper = document.querySelector<HTMLDivElement>('.details-wrapper')!;
@@ -734,6 +760,35 @@ valueRadixSelect.addEventListener('change', () => {
     restoreAccordionState(accordionState);
     wrapper.scrollTop = scrollTop;
     updateStructureSearch();
+}
+
+// 値の表示形式（既定 / 10進 / 16進）の切り替え
+const valueRadixSelect = document.querySelector<HTMLSelectElement>('#value-radix-select')!;
+valueRadixSelect.value = String(valueRadix);
+valueRadixSelect.addEventListener('change', () => {
+    valueRadix = valueRadixSelect.value === '10' ? 10 : valueRadixSelect.value === '16' ? 16 : 'auto';
+    try {
+        localStorage.setItem(VALUE_RADIX_STORAGE_KEY, String(valueRadix));
+    } catch {
+        // 保存できなくても、このページを開いている間は切り替えが有効
+    }
+    redrawStructureTree();
+});
+
+// 文字列の文字コードの切り替え（「既定」は各スキーマの encoding どおり）
+const stringEncodingSelect = document.querySelector<HTMLSelectElement>('#string-encoding-select')!;
+if (stringEncoding && ![...stringEncodingSelect.options].some(option => option.value === stringEncoding)) {
+    stringEncodingSelect.add(new Option(stringEncoding, stringEncoding));
+}
+stringEncodingSelect.value = stringEncoding;
+stringEncodingSelect.addEventListener('change', () => {
+    stringEncoding = stringEncodingSelect.value;
+    try {
+        localStorage.setItem(STRING_ENCODING_STORAGE_KEY, stringEncoding);
+    } catch {
+        // 保存できなくても、このページを開いている間は切り替えが有効
+    }
+    redrawStructureTree();
 });
 
 // アコーディオン全開ボタン
@@ -1075,16 +1130,17 @@ document.querySelector<HTMLButtonElement>('#ksy-save-btn')!.addEventListener('cl
         textArea.value = yaml;
     }
 
-    const content = textArea.value.trim();
-    
     if (!name) {
         alert('スキーマ名を入力してください');
         return;
     }
-    if (!content) {
+    if (!textArea.value.trim()) {
         alert('スキーマ定義を入力してください');
         return;
     }
+    // パーサーの id は保存名にそろえる（YAML / JSON の meta.id を保存名に書き換える）
+    const content = setSchemaMetaId(textArea.value.trim(), name);
+    textArea.value = content;
     
     if (hasKsy(name) && !confirm(`"${name}" は既に存在します。上書きしますか？`)) {
         return;
@@ -1092,6 +1148,7 @@ document.querySelector<HTMLButtonElement>('#ksy-save-btn')!.addEventListener('cl
     
     const result = saveKsy(name, content);
     if (result.success) {
+        setKsyPart(name, document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked);
         // GUIビルダー表示中なら、保存した内容をGUIの基準にし直す（保存後は未変更として扱う）
         if (tabGui && tabGui.classList.contains('active') && typeof (window as any).syncYamlToGui === 'function') {
             (window as any).syncYamlToGui();
@@ -1157,6 +1214,8 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
             if (result.warnings.length > 0) {
                 console.warn('Parse warnings:', result.warnings);
             }
+            if (editingName) result.root.name = editingName;
+            currentParseResult = result.root;
             displayParseResult(result.root);
         } catch (e) {
             showError(`パースエラー: ${e instanceof Error ? e.message : String(e)}`);
@@ -1313,6 +1372,8 @@ function parseData(data: Uint8Array, parserType: ParserType): BinaryRange {
         if (result.warnings.length > 0) {
             console.warn('Parse warnings:', result.warnings);
         }
+        // パーサーの id は保存名にそろえる（構造ツリーの一番上に保存名を出す）
+        result.root.name = ksyName;
         return result.root;
     }
 
@@ -1806,7 +1867,7 @@ function setupStructureEventListeners(): void {
             e.preventDefault();
             const array = findRangeOfDetails(tableButton.closest<HTMLElement>('details[data-offset]'));
             if (array?.isArray) {
-                openArrayTable(array, { radix: valueRadix, onJump: revealRangeInStructure });
+                openArrayTable(array, { interpret: getInterpretOptions(), onJump: revealRangeInStructure });
             }
             return;
         }
@@ -2182,7 +2243,7 @@ const toStructureHtmlString = (segment: BinaryRange): string => {
     return `
 <details data-name="${encodeURIComponent(segment.name)}" data-offset="${segment.data.byteOffset}" data-length="${segment.data.byteLength}" data-highlight="0">
   <summary><span class="cancel-toggle"> ${escapeHtml(segment.name)} (${rangeToString(segment)})</span>${arrayHtml}${docHtml}</summary>
-    ${escapeHtml(segment.interpret({ radix: valueRadix }))}
+    ${escapeHtml(segment.interpret(getInterpretOptions()))}
     ${segment.subRanges.reduce((acc, child) => acc + toStructureHtmlString(child), "")}
 </details>
 `;
@@ -2274,29 +2335,6 @@ const guiEditor = document.querySelector<HTMLDivElement>('#ksy-gui-editor');
 const guiFieldsContainer = document.querySelector<HTMLDivElement>('#ksy-gui-fields');
 const guiAddFieldBtn = document.querySelector<HTMLButtonElement>('#ksy-gui-add-field-btn');
 const guiEndianSelect = document.querySelector<HTMLSelectElement>('#ksy-gui-endian');
-const guiEncodingSelect = document.querySelector<HTMLSelectElement>('#ksy-gui-encoding');
-
-/**
- * YAML の meta.encoding を、GUI の文字コード選択欄の値に合わせる
- * 表記ゆれ（sjis / shift_jis など）は選択肢の値にそろえ、選択肢にない文字コードは選択肢を追加して残す
- */
-function setGuiEncoding(encoding: string | undefined): void {
-    if (!guiEncodingSelect) return;
-    const aliases: Record<string, string> = {
-        'utf-8': 'UTF-8', 'utf8': 'UTF-8',
-        'sjis': 'SJIS', 'shift_jis': 'SJIS', 'shift-jis': 'SJIS', 'shiftjis': 'SJIS',
-        'ascii': 'ASCII',
-        'euc-jp': 'EUC-JP', 'eucjp': 'EUC-JP',
-        'utf-16le': 'UTF-16LE', 'utf-16be': 'UTF-16BE',
-        'iso-8859-1': 'ISO-8859-1', 'latin1': 'ISO-8859-1',
-    };
-    // meta.encoding がなければ、パーサーの既定（UTF-8）
-    const value = encoding ? aliases[encoding.toLowerCase()] ?? encoding : 'UTF-8';
-    if (![...guiEncodingSelect.options].some(option => option.value === value)) {
-        guiEncodingSelect.add(new Option(value, value));
-    }
-    guiEncodingSelect.value = value;
-}
 const ksySaveNameInput = document.querySelector<HTMLInputElement>('#ksy-save-name');
 const ksyTextArea = document.querySelector<HTMLTextAreaElement>('#ksyText');
 
@@ -2327,6 +2365,8 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
     // GUIビルダーには meta.id の入力欄がないため、YAMLの meta.id を覚えておき、YAMLへ戻すときにそのまま書き出す
     // （スキーマ名の欄は保存先の名前なので、meta.id で上書きしない）
     let guiMetaId: string | null = null;
+    // 文字コードは構造ビューで切り替えるので GUI には欄を置かない。YAML の meta.encoding はそのまま書き戻す
+    let guiMetaEncoding: string | null = null;
     // GUIビルダーでの編集はYAMLのテキストエリアに反映されないため、
     // YAMLからGUIを作った時点の「GUIから生成したYAML」を覚えておき、未保存の変更があるかの判定に使う
     let guiBaselineYaml: string | null = null;
@@ -2338,6 +2378,7 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
     (window as any).syncYamlToGui = () => {
         // YAMLからGUIへ同期
         guiMetaId = null;
+        guiMetaEncoding = null;
         try {
             const yamlText = ksyTextArea!.value.trim();
             if (yamlText) {
@@ -2348,7 +2389,7 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
                 if (guiEndianSelect && schema.meta.endian) {
                     guiEndianSelect.value = schema.meta.endian;
                 }
-                setGuiEncoding(schema.meta.encoding);
+                guiMetaEncoding = schema.meta.encoding ?? null;
 
                 // フィールドの同期
                 if (schema.seq && Array.isArray(schema.seq)) {
@@ -2672,14 +2713,16 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
 
     // GUIからYAMLを生成する関数（グローバルにエクスポートして保存ボタンからも呼べるようにする）
     (window as any).generateYamlFromGui = (silent: boolean = false): string | null => {
-        const id = guiMetaId || ksySaveNameInput?.value.trim() || 'my_format';
+        // パーサーの id は保存名にそろえる（保存名が未入力のときだけ、YAML にあった meta.id を使う）
+        const id = ksySaveNameInput?.value.trim() || guiMetaId || 'my_format';
         const endian = guiEndianSelect?.value || 'le';
-        const encoding = guiEncodingSelect?.value || 'UTF-8';
 
         let yaml = `meta:
-  id: ${id}
-  endian: ${endian}
-  encoding: ${encoding}`;
+  id: ${toYamlScalar(id)}
+  endian: ${endian}`;
+        if (guiMetaEncoding) {
+            yaml += `\n  encoding: ${guiMetaEncoding}`;
+        }
         yaml += `\nseq:\n`;
 
         const rows = Array.from(guiFieldsContainer.children);

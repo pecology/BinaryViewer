@@ -23,7 +23,8 @@ export class BinaryRange {
             return "";
         } else
         {
-            return `${this.binaryInterpretType.interpret(this.data, options)} (${this.binaryInterpretType.toString()})`;
+            const type = this.binaryInterpretType.describe?.(options) ?? this.binaryInterpretType.toString();
+            return `${this.binaryInterpretType.interpret(this.data, options)} (${type})`;
         }
     }
 

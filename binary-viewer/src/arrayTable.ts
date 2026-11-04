@@ -7,7 +7,7 @@
  */
 
 import type { BinaryRange } from './BinaryRange';
-import type { DisplayRadix } from './BinaryInterpretType';
+import type { InterpretOptions } from './BinaryInterpretType';
 import { attachTooltip } from './tooltip';
 
 /** 1行の高さ（px）。style.css の .array-table td の高さと合わせる */
@@ -16,8 +16,8 @@ const ROW_HEIGHT = 26;
 const OVERSCAN = 10;
 
 export interface ArrayTableOptions {
-    /** 値の表示基数（構造ビューの表示形式に合わせる） */
-    radix: DisplayRadix;
+    /** 値の表示オプション（構造ビューの表示形式・文字コードに合わせる） */
+    interpret: InterpretOptions;
     /** 行をダブルクリック / Enter したとき（その要素をツリーと Hex に表示する） */
     onJump: (element: BinaryRange) => void;
 }
@@ -42,30 +42,36 @@ let modal: HTMLDivElement | null = null;
 let state: TableState | null = null;
 
 /** 要素の直下のフィールドから列を作る（要素ごとに if で有無が違う場合もあるので、出てきた順にまとめる） */
-function buildColumns(array: BinaryRange): { columns: Column[]; primitive: boolean } {
+function buildColumns(array: BinaryRange, options: InterpretOptions): { columns: Column[]; primitive: boolean } {
     const primitive = array.subRanges.every(element => element.subRanges.length === 0);
     if (primitive) {
         const first = array.subRanges[0];
-        return { primitive, columns: [{ name: '値', type: first?.binaryInterpretType?.toString() ?? '', doc: first?.doc }] };
+        return { primitive, columns: [{ name: '値', type: typeLabel(first, options), doc: first?.doc }] };
     }
     const columns: Column[] = [];
     for (const element of array.subRanges) {
         for (const child of element.subRanges) {
             if (columns.some(column => column.name === child.name)) continue;
-            const type = child.isArray ? `配列(${child.subRanges.length})` : child.subRanges.length > 0 ? '構造' : child.binaryInterpretType?.toString() ?? '';
+            const type = child.isArray ? `配列(${child.subRanges.length})` : child.subRanges.length > 0 ? '構造' : typeLabel(child, options);
             columns.push({ name: child.name, type, doc: child.doc });
         }
     }
     return { primitive, columns };
 }
 
+/** 列見出しに出す型の表示名（文字コードを切り替えた文字列などは、表示オプションを反映した名前） */
+function typeLabel(range: BinaryRange | undefined, options: InterpretOptions): string {
+    const type = range?.binaryInterpretType;
+    return type ? type.describe?.(options) ?? type.toString() : '';
+}
+
 /** セルに出す文字列（入れ子の構造は「…」） */
-function cellText(range: BinaryRange | undefined, radix: DisplayRadix): { text: string; nested: boolean } {
+function cellText(range: BinaryRange | undefined, options: InterpretOptions): { text: string; nested: boolean } {
     if (!range) return { text: '', nested: false };
     if (range.subRanges.length > 0) return { text: '…', nested: true };
     if (!range.binaryInterpretType) return { text: '', nested: false };
     try {
-        return { text: range.binaryInterpretType.interpret(range.data, { radix }), nested: false };
+        return { text: range.binaryInterpretType.interpret(range.data, options), nested: false };
     } catch {
         return { text: '?', nested: false };
     }
@@ -87,7 +93,11 @@ function getModal(): HTMLDivElement {
             <h3 class="array-table-title"></h3>
             <button type="button" class="modal-close array-table-close" aria-label="閉じる">&times;</button>
           </div>
-          <div class="array-table-hint">クリックで選択、ダブルクリックまたは Enter でその要素をツリーと Hex に表示（↑↓ で移動、Esc で閉じる）</div>
+          <div class="array-table-toolbar">
+            <span class="array-table-hint">クリックで選択、ダブルクリックまたは Enter でその要素をツリーと Hex に表示（↑↓ で移動、Esc で閉じる）</span>
+            <button type="button" class="array-table-copy" title="全行をタブ区切りでコピー（Excel などに貼り付けられます）">📋 コピー</button>
+            <button type="button" class="array-table-csv" title="全行を CSV ファイルで保存">💾 CSV で保存</button>
+          </div>
           <div class="array-table-scroll" tabindex="0">
             <table class="array-table">
               <thead></thead>
@@ -101,6 +111,9 @@ function getModal(): HTMLDivElement {
     const tbody = modal.querySelector<HTMLTableSectionElement>('tbody')!;
 
     modal.querySelector('.array-table-close')!.addEventListener('click', closeArrayTable);
+    const copyButton = modal.querySelector<HTMLButtonElement>('.array-table-copy')!;
+    copyButton.addEventListener('click', () => copyTable(copyButton));
+    modal.querySelector('.array-table-csv')!.addEventListener('click', downloadCsv);
     // 背景（表の外側）のクリックで閉じる
     modal.addEventListener('click', (e) => {
         if (e.target === modal) closeArrayTable();
@@ -126,6 +139,10 @@ function getModal(): HTMLDivElement {
         } else if (e.key === 'Enter' && state.selected >= 0) {
             e.preventDefault();
             jumpToRow(state.selected);
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) {
+            // 文字を選択していなければ、全行をコピーする（表は見えている行しか描画していないため、画面の選択では全行を取れない）
+            e.preventDefault();
+            copyTable(modal!.querySelector<HTMLButtonElement>('.array-table-copy')!);
         }
     });
 
@@ -200,7 +217,7 @@ function renderRows(): void {
         addCell(String(index), 'array-table-index');
         for (const column of state.columns) {
             const range = state.primitive ? element : element.subRanges.find(child => child.name === column.name);
-            const { text, nested } = cellText(range, state.options.radix);
+            const { text, nested } = cellText(range, state.options.interpret);
             addCell(text, nested ? 'array-table-nested' : undefined, nested ? '入れ子の項目（ダブルクリックしてツリーで確認）' : undefined);
         }
         addCell(hex(element.data.byteOffset), 'array-table-offset');
@@ -235,6 +252,57 @@ function selectRow(index: number, scrollIntoView = false): void {
     }
 }
 
+/** 表の全行を、見出し行つきの文字列の2次元配列にする（コピー・CSV 用。描画していない行も含む） */
+function buildMatrix(): string[][] {
+    if (!state) return [];
+    const header = ['#', ...state.columns.map(column => column.name), 'オフセット'];
+    const rows = state.array.subRanges.map((element, index) => [
+        String(index),
+        ...state!.columns.map(column => {
+            const range = state!.primitive ? element : element.subRanges.find(child => child.name === column.name);
+            return cellText(range, state!.options.interpret).text;
+        }),
+        hex(element.data.byteOffset),
+    ]);
+    return [header, ...rows];
+}
+
+/** 全行をタブ区切りでクリップボードにコピーする */
+async function copyTable(button: HTMLButtonElement): Promise<void> {
+    // タブと改行は区切りと見分けがつかなくなるので空白にする
+    const tsv = buildMatrix().map(row => row.map(cell => cell.replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\r\n');
+    try {
+        await navigator.clipboard.writeText(tsv);
+    } catch {
+        // Clipboard API が使えない環境（file:// で開いた場合など）向け
+        const textarea = document.createElement('textarea');
+        textarea.value = tsv;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.append(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        textarea.remove();
+    }
+    const label = button.textContent;
+    button.textContent = '✔ コピーしました';
+    setTimeout(() => { button.textContent = label; }, 1500);
+    modal?.querySelector<HTMLDivElement>('.array-table-scroll')?.focus();
+}
+
+/** 全行を CSV ファイルとして保存する（Excel で文字化けしないよう BOM 付き UTF-8） */
+function downloadCsv(): void {
+    if (!state) return;
+    const quote = (cell: string) => /[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+    const csv = buildMatrix().map(row => row.map(quote).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${state.array.name.replace(/[\\/:*?"<>|]/g, '_')}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+}
+
 function jumpToRow(index: number): void {
     if (!state) return;
     const element = state.array.subRanges[index];
@@ -246,7 +314,7 @@ function jumpToRow(index: number): void {
 /** 配列を表形式でモーダル表示する */
 export function openArrayTable(array: BinaryRange, options: ArrayTableOptions): void {
     const dialog = getModal();
-    const { columns, primitive } = buildColumns(array);
+    const { columns, primitive } = buildColumns(array, options.interpret);
     state = { array, columns, primitive, options, selected: -1 };
 
     dialog.querySelector('.array-table-title')!.textContent = `${array.name}（${array.subRanges.length}件）`;

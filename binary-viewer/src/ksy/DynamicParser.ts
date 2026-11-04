@@ -30,6 +30,7 @@ import {
     readPrimitive,
     readString,
     readStringZ,
+    getTextDecoderEncoding,
 } from './primitives';
 
 /**
@@ -613,7 +614,9 @@ function createInterpretType(typeName: string, size: number, signed: boolean, en
 function createStringInterpretType(encoding: string): BinaryInterpretType {
     return {
         toString: () => `String(${encoding})`,
-        interpret: (bytes: Uint8Array) => {
+        // 構造ビューで文字コードを選んでいるときは、その文字コードを表示名にも出す
+        describe: (options?: InterpretOptions) => `String(${options?.encoding || encoding})`,
+        interpret: (bytes: Uint8Array, options?: InterpretOptions) => {
             // null終端を除去
             let endIndex = bytes.length;
             for (let i = 0; i < bytes.length; i++) {
@@ -625,7 +628,8 @@ function createStringInterpretType(encoding: string): BinaryInterpretType {
             const actualBytes = bytes.subarray(0, endIndex);
             
             try {
-                const decoder = new TextDecoder(encoding);
+                // 表記ゆれ（sjis / shiftjis など）は読み取り側と同じ変換を通してから TextDecoder に渡す
+                const decoder = new TextDecoder(getTextDecoderEncoding(options?.encoding || encoding));
                 return `"${decoder.decode(actualBytes)}"`;
             } catch {
                 return `[${Array.from(actualBytes).join(', ')}]`;

@@ -149,7 +149,7 @@ export function readBytes(
 /**
  * エンコーディング名をTextDecoderが理解できる形式に変換
  */
-function getTextDecoderEncoding(encoding: string): string {
+export function getTextDecoderEncoding(encoding: string): string {
     const lower = encoding.toLowerCase();
     const encodingMap: Record<string, string> = {
         'utf-8': 'utf-8',
