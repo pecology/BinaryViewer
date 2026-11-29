@@ -461,7 +461,7 @@ function parseSingleField(
         return parseUserType(context, userType, displayName);
     }
 
-    // 外部スキーマ（保存済みスキーマ）を試す。自分のグループからの相対名を優先し、なければフルネームとして探す
+    // 外部スキーマ（保存済みスキーマ）を試す。自分のサブパーサー → 自分のグループからの相対名 → フルネームの順に探す
     const externalName = resolveSchemaReference(context.schemaName, typeName, hasKsy);
     const externalKsyText = externalName ? loadKsy(externalName) : null;
     if (externalName && externalKsyText) {

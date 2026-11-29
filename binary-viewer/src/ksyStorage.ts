@@ -2,9 +2,32 @@
  * KSYスキーマのlocalStorage管理
  */
 
+import { getSchemaTreePath } from './schemaTree.ts';
+
 const KSY_PREFIX = 'ksy:';
 /** 「部品」フラグ（他のスキーマから型として使う専用で、パーサー選択に出さない）の保存キー */
 const KSY_PART_PREFIX = 'ksy-part:';
+/** スキーマ一覧・パーサー選択での表示順（ツリーのノードの path の並び。JSON） */
+const KSY_ORDER_KEY = 'ksy-order';
+
+/** 保存した表示順を読む（なければ空。空なら各階層は名前順になる） */
+export function loadSchemaOrder(): string[] {
+    try {
+        const order = JSON.parse(localStorage.getItem(KSY_ORDER_KEY) ?? '[]');
+        return Array.isArray(order) ? order.filter(path => typeof path === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+/** 表示順を保存する */
+export function saveSchemaOrder(order: string[]): void {
+    try {
+        localStorage.setItem(KSY_ORDER_KEY, JSON.stringify(order));
+    } catch {
+        // 保存できなくても、表示はこのまま
+    }
+}
 
 /** 保存結果 */
 export interface SaveResult {
@@ -102,6 +125,12 @@ export function renameKsy(oldName: string, newName: string): SaveResult {
         const part = isKsyPart(oldName);
         deleteKsy(oldName);
         setKsyPart(newName, part);
+        // 表示順も引き継ぐ（同じ階層の中での名前変更なら、元の位置のまま）
+        const oldPath = getSchemaTreePath(oldName);
+        const order = loadSchemaOrder();
+        if (order.includes(oldPath)) {
+            saveSchemaOrder(order.map(path => path === oldPath ? getSchemaTreePath(newName) : path));
+        }
     }
     return result;
 }

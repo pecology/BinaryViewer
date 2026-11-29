@@ -316,6 +316,8 @@ export function openArrayTable(array: BinaryRange, options: ArrayTableOptions): 
     const dialog = getModal();
     const { columns, primitive } = buildColumns(array, options.interpret);
     state = { array, columns, primitive, options, selected: -1 };
+    // 件数が少ない表（1件の構造など）は、モーダルを中身の高さに縮める（OVERSCAN 件以下ならスクロール位置 0 で全行が描画される）
+    dialog.classList.toggle('array-table-compact', array.subRanges.length <= OVERSCAN);
 
     dialog.querySelector('.array-table-title')!.textContent = `${array.name}（${array.subRanges.length}件）`;
     renderHeader();

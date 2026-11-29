@@ -1,15 +1,15 @@
 import './style.css'
 import { parseKsySchema, parseBinary } from './ksy/DynamicParser.ts'
 import { convertSchemaTextToCsv, convertSchemaTextToYaml } from './ksy/CsvSchema.ts'
-import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportAllKsy, importKsy, renameKsy, isKsyPart, setKsyPart } from './ksyStorage.ts'
+import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportAllKsy, importKsy, renameKsy, isKsyPart, setKsyPart, loadSchemaOrder, saveSchemaOrder } from './ksyStorage.ts'
 import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, type ParserType } from './extensionMapping.ts'
 import { getBuiltinParsers, getBuiltinParser } from './parserRegistry.ts'
 import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
-import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, type SchemaTreeNode } from './schemaTree.ts'
+import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, splitSchemaName, moveSchemaTreeNode, type SchemaTreeNode } from './schemaTree.ts'
 import { attachTooltip } from './tooltip.ts'
 import { setSchemaMetaId, toYamlScalar } from './ksy/SchemaMeta.ts'
 import { openArrayTable } from './arrayTable.ts'
-import type { BinaryRange } from './BinaryRange.ts'
+import { BinaryRange } from './BinaryRange.ts'
 import type { DisplayRadix, InterpretOptions } from './BinaryInterpretType.ts'
 
 // 現在読み込んでいるバイナリデータ（編集可能）
@@ -31,6 +31,21 @@ let dumpLogVirtualRows: HTMLDivElement | null = null;
 let currentParseResult: BinaryRange | null = null;
 // 1ページ当たりの表示バイト数（16の倍数推奨）
 let bytesPerPage = 1024;
+// ハイライトで色を付ける段数（選んだ項目を含めて内側から数える）
+const HIGHLIGHT_LEVELS = 4;
+// Hex テーブルの1行あたりのバイト数（ページのバイト数を割り切れる2のべき乗だけ選べる。localStorage に保存）
+const HEX_BYTES_PER_ROW_STORAGE_KEY = 'display:hex-bytes-per-row';
+const HEX_BYTES_PER_ROW_CHOICES = [4, 8, 16, 32];
+let hexBytesPerRow = loadHexBytesPerRow();
+
+function loadHexBytesPerRow(): number {
+    try {
+        const saved = Number(localStorage.getItem(HEX_BYTES_PER_ROW_STORAGE_KEY));
+        return HEX_BYTES_PER_ROW_CHOICES.includes(saved) ? saved : 16;
+    } catch {
+        return 16;
+    }
+}
 let structureSearchMatches: HTMLDetailsElement[] = [];
 let activeStructureSearchIndex = -1;
 // 構造ツリーでの整数・バイト列の表示基数（localStorage に保存）
@@ -132,28 +147,36 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <div class="three-column-layout">
     <div class="panel input-panel" data-column="input">
       <h3>入力</h3>
-        ${import.meta.env.PROD && window.location.protocol !== 'file:' ? '<a class="standalone-download" href="./BinaryViewer.html" download="BinaryViewer.html">単一HTMLをダウンロード</a>' : ''}
+      <div class="input-mode" role="radiogroup" aria-label="入力方法">
+          <label><input type="radio" name="input-mode" value="file" checked> ファイル</label>
+          <label><input type="radio" name="input-mode" value="text"> テキスト</label>
+      </div>
       <div id="drop-zone" class="drop-zone" tabindex="0">
           <span class="drop-zone-text">ファイルをドラッグ＆ドロップ<br/>またはクリックで選択<br/>または Ctrl+V</span>
           <input type="file" id="fileInput" />
       </div>
-      <div class="text-input-section" style="margin: 0 10px 10px; padding: 10px; background: #fff; border: 1px solid #ddd; border-radius: 4px;">
+      <div id="text-input-section" class="text-input-section" hidden style="margin: 0 10px 10px; padding: 10px; background: #fff; border: 1px solid #ddd; border-radius: 4px;">
           <textarea id="hex-text-input" placeholder="Hexテキスト入力 (例: 01 02 0A... 入力すると自動パースされます)" style="width: 100%; height: 60px; resize: vertical; margin-bottom: 0px; box-sizing: border-box; font-family: monospace;"></textarea>
       </div>
       <div class="dump-log-options">
-          <label class="dump-log-toggle"><input id="dump-log-mode" type="checkbox"> ダンプログとして解析</label>
+          <label class="dump-log-toggle"><input id="dump-log-mode" type="checkbox"> 複数データ解析</label>
           <div id="dump-log-settings" hidden>
               <label for="dump-log-split-pattern">区切り（正規表現）</label>
               <input id="dump-log-split-pattern" type="text" spellcheck="false">
-              <small>一致した箇所ごとにレコードを分割します。一致した行の残りはメッセージ、次の行以降は16進数ダンプとして扱います</small>
+              <small>テキストを区切りの正規表現で複数のデータに分割します。一致した行の残りはメッセージ、次の行以降は16進数ダンプとして扱います。各データは一覧で選んだときにパースします</small>
           </div>
       </div>
       <div id="current-file-name" class="current-file-name"></div>
       <div class="parser-section">
-          <label>パーサー:</label>
-          <select id="parser-select">
-              <!-- 動的に生成 -->
-          </select>
+          <label id="parser-picker-label">パーサー:</label>
+          <!-- 選択中のパーサーの値は非表示の select に持ち、表示と操作は開閉できるツリーのプルダウン（parser-picker）で行う -->
+          <select id="parser-select" hidden aria-hidden="true" tabindex="-1"></select>
+          <div class="parser-picker">
+              <button type="button" id="parser-picker-btn" class="parser-picker-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="parser-picker-list">
+                  <span class="parser-picker-value"></span><span class="parser-picker-arrow" aria-hidden="true">▾</span>
+              </button>
+              <div id="parser-picker-list" class="parser-picker-list" role="listbox" tabindex="-1" aria-labelledby="parser-picker-label" hidden></div>
+          </div>
           <button id="ksy-manage-btn" title="パーサー管理">📝 パーサー管理</button>
           <button id="link-ext-btn" title="この拡張子に紐づける">🔗 拡張子に紐づけ</button>
           <div id="ext-mapping-info" class="ext-mapping-info"></div>
@@ -165,12 +188,12 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div id="error-message" class="error-message"></div>
     </div>
         <div id="dump-log-panel" class="panel dump-log-panel" data-column="dump-log" hidden>
-            <h3>ダンプレコード</h3>
+            <h3>データ一覧</h3>
             <div class="dump-log-list-tools">
                     <div id="dump-log-summary" aria-live="polite"></div>
-                    <input id="dump-log-filter" type="search" placeholder="日時・行番号・状態を検索" aria-label="ダンプレコードを検索">
+                    <input id="dump-log-filter" type="search" placeholder="区切り・行番号・状態を検索" aria-label="データ一覧を検索">
             </div>
-            <div id="dump-log-records" aria-label="ダンプレコード一覧"></div>
+            <div id="dump-log-records" aria-label="データ一覧"></div>
         </div>
     <div class="panel hex-panel" data-column="hex">
       <h3>Hex <span id="edit-hint" class="edit-hint">(ダブルクリックで編集)</span></h3>
@@ -181,7 +204,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       </div>
     </div>
     <div class="panel structure-panel" data-column="structure">
-            <h3>構造 <span class="structure-controls"><input id="structure-search-input" type="search" placeholder="構造を検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
+            <h3>構造 <span class="structure-controls"><input id="structure-search-input" type="search" placeholder="構造を検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="highlight-color-btn" type="button" title="ハイライトの色を設定" aria-haspopup="dialog" aria-expanded="false">🎨 色</button><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
       <div class="details-wrapper"></div>
     </div>
   </div>
@@ -196,8 +219,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div class="modal-body">
         <div class="ksy-modal-layout">
           <div class="ksy-list-panel">
-            <h4>保存済みスキーマ</h4>
-            <ul id="ksy-schema-list" class="ksy-schema-list"></ul>
+            <h4 class="ksy-list-heading">保存済みスキーマ <span class="ksy-order-buttons"><button type="button" id="ksy-move-up" title="選んだ項目を同じ階層の中で上へ（Alt+↑）" aria-label="上へ">▲</button><button type="button" id="ksy-move-down" title="選んだ項目を同じ階層の中で下へ（Alt+↓）" aria-label="下へ">▼</button></span></h4>
+            <ul id="ksy-schema-list" class="ksy-schema-list" role="tree" aria-label="保存済みスキーマ"></ul>
                         <button id="ksy-new-btn" class="ksy-new-btn" type="button">+ 新規作成</button>
           </div>
           <div id="ksy-list-resizer" class="ksy-list-resizer" title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></div>
@@ -274,77 +297,313 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
 function updateParserSelect(selectedValue?: string): void {
     const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
     const currentValue = selectedValue ?? select.value;
-    
-    // 組み込みパーサー（レジストリから動的に生成）
-    const builtinParsers = getBuiltinParsers();
-    let html = `
-        <optgroup label="組み込みパーサー">
-            ${builtinParsers.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}
-        </optgroup>
-    `;
-    
-    select.innerHTML = html;
 
-    // 保存済みKSYスキーマを、名前の「-」区切りで階層表示する。
-    // <optgroup> は入れ子にできないため、最上位の階層を <optgroup> にし、それより下はインデントで表す
-    // 「部品」のスキーマ（他のスキーマから型として使う専用）はパーサー選択に出さない
-    const tree = buildSchemaTree(listKsyNames().filter(name => !isKsyPart(name)));
-    const ungrouped = tree.filter(node => node.children.length === 0);
-    if (ungrouped.length > 0) {
-        select.append(createSchemaOptgroup('KSYスキーマ', ungrouped));
-    }
-    for (const node of tree.filter(node => node.children.length > 0)) {
-        // 最上位の名前自体もスキーマの場合は、グループ内の先頭に選択肢として置く
-        const groupNodes = node.name !== undefined ? [{ label: node.label, name: node.name, children: [] }, ...node.children] : node.children;
-        select.append(createSchemaOptgroup(node.label, groupNodes));
-    }
+    // 組み込みパーサーと、パーサー選択に出すスキーマ（「部品」は除く）を表示順に並べる
+    const options = getBuiltinParsers().map(parser => new Option(parser.name, parser.id));
+    walkSchemaTree(buildOrderedSchemaTree(listKsyNames().filter(name => !isKsyPart(name))), node => {
+        if (node.name !== undefined) options.push(new Option(node.name, `ksy:${node.name}`));
+    });
+    select.replaceChildren(...options);
 
-    // 値を復元（存在する場合）
-    if (currentValue) {
-        const option = [...select.options].find(o => o.value === currentValue);
-        if (option) {
-            select.value = currentValue;
-        }
+    // 値を復元（存在する場合。なければ先頭）
+    if (currentValue && options.some(option => option.value === currentValue)) {
+        select.value = currentValue;
     }
     syncParserOptionLabels();
 }
 
-/** 階層ツリーを <optgroup> 内の選択肢にする（途中の階層は選べない見出し行にする） */
-function createSchemaOptgroup(label: string, nodes: SchemaTreeNode[]): HTMLOptGroupElement {
-    const group = document.createElement('optgroup');
-    group.label = label;
-    walkSchemaTree(nodes, (node, depth) => {
-        const option = document.createElement('option');
-        const indent = '   '.repeat(depth);
-        if (node.name !== undefined) {
-            option.value = `ksy:${node.name}`;
-            option.title = node.name;
-            option.dataset.treeLabel = `${indent}📄 ${node.label}`;
-            option.dataset.shortLabel = `📄 ${node.label}`;
-            option.textContent = option.dataset.treeLabel;
-        } else {
-            option.value = '';
-            option.disabled = true;
-            option.textContent = `${indent}${node.label}`;
+// ==========================================
+// スキーマの階層ツリーの表示順と開閉状態（パーサー管理とパーサー選択で共通。localStorage に保存）
+// ==========================================
+const SCHEMA_COLLAPSED_STORAGE_KEY = 'layout:schema-collapsed';
+const collapsedSchemaPaths = new Set<string>(loadCollapsedSchemaPaths());
+
+function loadCollapsedSchemaPaths(): string[] {
+    try {
+        const saved = JSON.parse(localStorage.getItem(SCHEMA_COLLAPSED_STORAGE_KEY) ?? '[]');
+        return Array.isArray(saved) ? saved.filter(path => typeof path === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function setSchemaPathCollapsed(path: string, collapsed: boolean): void {
+    if (collapsed) {
+        collapsedSchemaPaths.add(path);
+    } else {
+        collapsedSchemaPaths.delete(path);
+    }
+    try {
+        localStorage.setItem(SCHEMA_COLLAPSED_STORAGE_KEY, JSON.stringify([...collapsedSchemaPaths]));
+    } catch {
+        // 保存できなくても、このページを開いている間は有効
+    }
+}
+
+/** 保存した表示順でスキーマの階層ツリーを作る */
+function buildOrderedSchemaTree(names: string[]): SchemaTreeNode[] {
+    return buildSchemaTree(names, loadSchemaOrder());
+}
+
+/** ツリーを表示順にたどる。閉じた階層の中は飛ばす */
+function walkVisibleSchemaTree(nodes: SchemaTreeNode[], visit: (node: SchemaTreeNode, depth: number) => void, depth = 0): void {
+    for (const node of nodes) {
+        visit(node, depth);
+        if (node.children.length > 0 && !collapsedSchemaPaths.has(node.path)) {
+            walkVisibleSchemaTree(node.children, visit, depth + 1);
         }
-        group.append(option);
-    });
-    return group;
+    }
 }
 
 /**
- * 選択中のスキーマは、インデントを外した末尾の名前だけで表示する（閉じたプルダウンにそのまま出るため）
- * どの階層のものかは、プルダウンにマウスを乗せるとフルネームで分かるようにする
+ * スキーマ（または階層）を同じ階層の中で1つ上 / 下へ動かし、表示順を保存する
+ * @returns 動かせたか（端にあるときは動かせない）
+ */
+function moveSchemaInOrder(path: string, delta: -1 | 1): boolean {
+    const order = moveSchemaTreeNode(buildOrderedSchemaTree(listKsyNames()), path, delta);
+    if (!order) return false;
+    saveSchemaOrder(order);
+    return true;
+}
+
+// ==========================================
+// パーサー選択（開閉できる階層ツリーのプルダウン）
+// 値は非表示の #parser-select に持つ。選ぶと select の値を変えて change を送るので、他の処理は select だけを見ればよい
+// ==========================================
+const parserPicker = document.querySelector<HTMLDivElement>('.parser-picker')!;
+const parserPickerButton = document.querySelector<HTMLButtonElement>('#parser-picker-btn')!;
+const parserPickerList = document.querySelector<HTMLDivElement>('#parser-picker-list')!;
+/** キーボードで選んでいる行（一覧の中の行の番号） */
+let parserPickerActiveIndex = -1;
+
+/**
+ * パーサー選択のボタンに、選択中のパーサーの名前を出す
+ * スキーマは末尾の名前だけを出し、どの階層のものかはマウスを乗せるとフルネームで分かるようにする
  */
 function syncParserOptionLabels(): void {
     const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
-    for (const option of select.options) {
-        if (option.dataset.treeLabel === undefined) continue;
-        option.textContent = option.selected ? option.dataset.shortLabel! : option.dataset.treeLabel;
+    const valueLabel = parserPickerButton.querySelector<HTMLSpanElement>('.parser-picker-value')!;
+    if (select.value.startsWith('ksy:')) {
+        const name = select.value.substring(4);
+        const segments = splitSchemaName(name);
+        valueLabel.textContent = `📄 ${segments[segments.length - 1]}`;
+        parserPickerButton.title = name;
+    } else {
+        valueLabel.textContent = select.selectedOptions[0]?.textContent ?? '';
+        parserPickerButton.title = '';
     }
-    const selected = select.selectedOptions[0];
-    select.title = selected?.dataset.treeLabel !== undefined ? selected.title : '';
+    if (!parserPickerList.hidden) {
+        renderParserPickerList();
+    }
 }
+
+function getParserPickerRows(): HTMLDivElement[] {
+    return [...parserPickerList.querySelectorAll<HTMLDivElement>('.parser-picker-row')];
+}
+
+/** 一覧（組み込みパーサーと、KSYスキーマの開閉できる階層ツリー）を描く */
+function renderParserPickerList(): void {
+    const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
+    const elements: HTMLDivElement[] = [];
+    const addHeading = (text: string) => {
+        const heading = document.createElement('div');
+        heading.className = 'parser-picker-heading';
+        heading.setAttribute('role', 'presentation');
+        heading.textContent = text;
+        elements.push(heading);
+    };
+    const addRow = (label: string, depth: number, value?: string, node?: SchemaTreeNode) => {
+        const row = document.createElement('div');
+        row.className = 'parser-picker-row';
+        row.id = `parser-picker-row-${elements.length}`;
+        row.dataset.depth = String(depth);
+        row.style.paddingLeft = `${6 + depth * 14}px`;
+        row.setAttribute('role', 'option');
+        const toggle = document.createElement('span');
+        toggle.className = 'schema-tree-toggle';
+        if (node && node.children.length > 0) {
+            const collapsed = collapsedSchemaPaths.has(node.path);
+            toggle.textContent = collapsed ? '▸' : '▾';
+            toggle.dataset.toggle = '';
+            row.dataset.path = node.path;
+            row.setAttribute('aria-expanded', String(!collapsed));
+        }
+        const text = document.createElement('span');
+        text.className = 'parser-picker-text';
+        text.textContent = value?.startsWith('ksy:') ? `📄 ${label}` : label;
+        row.append(toggle, text);
+        if (value !== undefined) {
+            row.dataset.value = value;
+            row.title = value.startsWith('ksy:') ? value.substring(4) : '';
+            row.setAttribute('aria-selected', String(value === select.value));
+            row.classList.toggle('selected', value === select.value);
+        } else {
+            // 途中の階層は選べない（クリックで開閉する）
+            row.classList.add('group');
+            row.setAttribute('aria-disabled', 'true');
+        }
+        elements.push(row);
+    };
+
+    addHeading('組み込みパーサー');
+    for (const parser of getBuiltinParsers()) {
+        addRow(parser.name, 0, parser.id);
+    }
+    const tree = buildOrderedSchemaTree(listKsyNames().filter(name => !isKsyPart(name)));
+    if (tree.length > 0) {
+        addHeading('KSYスキーマ');
+        walkVisibleSchemaTree(tree, (node, depth) =>
+            addRow(node.label, depth, node.name !== undefined ? `ksy:${node.name}` : undefined, node));
+    }
+    parserPickerList.replaceChildren(...elements);
+    parserPickerActiveIndex = Math.min(parserPickerActiveIndex, getParserPickerRows().length - 1);
+    updateParserPickerActive(false);
+}
+
+function updateParserPickerActive(scroll: boolean): void {
+    const rows = getParserPickerRows();
+    rows.forEach((row, index) => row.classList.toggle('active', index === parserPickerActiveIndex));
+    const active = rows[parserPickerActiveIndex];
+    if (active) {
+        parserPickerList.setAttribute('aria-activedescendant', active.id);
+        if (scroll) active.scrollIntoView({ block: 'nearest' });
+    } else {
+        parserPickerList.removeAttribute('aria-activedescendant');
+    }
+}
+
+function openParserPicker(): void {
+    parserPickerList.hidden = false;
+    parserPickerButton.setAttribute('aria-expanded', 'true');
+    parserPickerActiveIndex = -1;
+    renderParserPickerList();
+    // 選択中の行（閉じた階層の中なら先頭の行）から始める
+    const rows = getParserPickerRows();
+    parserPickerActiveIndex = Math.max(0, rows.findIndex(row => row.classList.contains('selected')));
+    updateParserPickerActive(true);
+    parserPickerList.focus();
+}
+
+function closeParserPicker(focusButton: boolean): void {
+    if (parserPickerList.hidden) return;
+    parserPickerList.hidden = true;
+    parserPickerButton.setAttribute('aria-expanded', 'false');
+    if (focusButton) parserPickerButton.focus();
+}
+
+function selectParserFromPicker(value: string): void {
+    const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
+    closeParserPicker(true);
+    if (select.value === value) return;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+/** 行の階層を開閉する（開閉したあとも同じ行を選んだままにする） */
+function toggleParserPickerRow(row: HTMLDivElement): void {
+    const path = row.dataset.path;
+    if (path === undefined) return;
+    setSchemaPathCollapsed(path, row.getAttribute('aria-expanded') === 'true');
+    renderParserPickerList();
+    parserPickerActiveIndex = getParserPickerRows().findIndex(r => r.dataset.path === path);
+    updateParserPickerActive(true);
+}
+
+parserPickerButton.addEventListener('click', () => {
+    if (parserPickerList.hidden) {
+        openParserPicker();
+    } else {
+        closeParserPicker(true);
+    }
+});
+
+parserPickerButton.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        openParserPicker();
+    }
+});
+
+parserPickerList.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const row = target.closest<HTMLDivElement>('.parser-picker-row');
+    if (!row) return;
+    parserPickerActiveIndex = getParserPickerRows().indexOf(row);
+    if (target.closest('[data-toggle]') || row.dataset.value === undefined) {
+        toggleParserPickerRow(row);
+        parserPickerList.focus();
+        return;
+    }
+    selectParserFromPicker(row.dataset.value);
+});
+
+parserPickerList.addEventListener('keydown', (e) => {
+    const rows = getParserPickerRows();
+    const row = rows[parserPickerActiveIndex];
+    const moveTo = (index: number) => {
+        parserPickerActiveIndex = Math.max(0, Math.min(rows.length - 1, index));
+        updateParserPickerActive(true);
+    };
+    switch (e.key) {
+        case 'ArrowDown':
+            moveTo(parserPickerActiveIndex + 1);
+            break;
+        case 'ArrowUp':
+            moveTo(parserPickerActiveIndex - 1);
+            break;
+        case 'Home':
+            moveTo(0);
+            break;
+        case 'End':
+            moveTo(rows.length - 1);
+            break;
+        case 'ArrowRight':
+            // 閉じた階層は開き、開いた階層は最初の子へ
+            if (row?.getAttribute('aria-expanded') === 'false') {
+                toggleParserPickerRow(row);
+            } else if (row?.getAttribute('aria-expanded') === 'true') {
+                moveTo(parserPickerActiveIndex + 1);
+            }
+            break;
+        case 'ArrowLeft': {
+            // 開いた階層は閉じ、それ以外は親の階層へ
+            if (row?.getAttribute('aria-expanded') === 'true') {
+                toggleParserPickerRow(row);
+            } else if (row) {
+                const depth = Number(row.dataset.depth);
+                const parentIndex = rows.slice(0, parserPickerActiveIndex).findLastIndex(r => Number(r.dataset.depth) < depth);
+                if (parentIndex >= 0) moveTo(parentIndex);
+            }
+            break;
+        }
+        case 'Enter':
+        case ' ':
+            if (row?.dataset.value !== undefined) {
+                selectParserFromPicker(row.dataset.value);
+            } else if (row) {
+                toggleParserPickerRow(row);
+            }
+            break;
+        case 'Escape':
+            // パーサー管理モーダルの Esc などに伝わらないようにする
+            e.stopPropagation();
+            closeParserPicker(true);
+            break;
+        case 'Tab':
+            closeParserPicker(false);
+            return;
+        default:
+            return;
+    }
+    e.preventDefault();
+});
+
+// 外側をクリックしたら閉じる
+document.addEventListener('mousedown', (e) => {
+    if (!parserPickerList.hidden && !parserPicker.contains(e.target as Node)) {
+        closeParserPicker(false);
+    }
+});
 
 // 初期化時にパーサーセレクトを更新
 updateParserSelect();
@@ -422,22 +681,48 @@ const NEW_KSY_TEMPLATE = `meta:
 seq: []
 `;
 
-/** KSYスキーマ一覧を更新 */
-function updateKsySchemaList(): void {
-    const list = document.querySelector<HTMLUListElement>('#ksy-schema-list')!;
+const ksySchemaList = document.querySelector<HTMLUListElement>('#ksy-schema-list')!;
+/** 一覧で最後にフォーカスした行（▲▼ボタンで動かす対象） */
+let ksyListCurrentPath: string | null = null;
+
+/**
+ * KSYスキーマ一覧を更新
+ * 名前の「-」区切りで、開閉できる階層ツリーにする。並びは保存した表示順（▲▼ / Alt+↑↓ で変えられる）
+ * @param focusPath 描き直したあとにフォーカスする行の path
+ */
+function updateKsySchemaList(focusPath?: string): void {
     const names = listKsyNames();
-    
+
     if (names.length === 0) {
-        list.innerHTML = '<li class="ksy-list-empty">保存済みスキーマはありません</li>';
+        ksySchemaList.innerHTML = '<li class="ksy-list-empty">保存済みスキーマはありません</li>';
         return;
     }
-    
-    // 名前の「-」区切りで階層表示する（途中の階層は選べない見出し行）
+
+    const editingName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
     const rows: HTMLLIElement[] = [];
-    walkSchemaTree(buildSchemaTree(names), (node, depth) => {
+    walkVisibleSchemaTree(buildOrderedSchemaTree(names), (node, depth) => {
         const row = document.createElement('li');
-        row.textContent = node.label;
-        row.style.paddingLeft = `${12 + depth * 14}px`;
+        row.style.paddingLeft = `${4 + depth * 14}px`;
+        row.dataset.path = node.path;
+        row.dataset.depth = String(depth);
+        row.setAttribute('role', 'treeitem');
+        row.setAttribute('aria-level', String(depth + 1));
+        // フォーカスできる行は1つだけにし（Tab で一覧に入ったときの位置）、行の間は矢印キーで動く
+        row.tabIndex = -1;
+
+        const toggle = document.createElement('span');
+        toggle.className = 'schema-tree-toggle';
+        if (node.children.length > 0) {
+            const collapsed = collapsedSchemaPaths.has(node.path);
+            toggle.textContent = collapsed ? '▸' : '▾';
+            toggle.dataset.toggle = '';
+            row.setAttribute('aria-expanded', String(!collapsed));
+        }
+        const label = document.createElement('span');
+        label.className = 'ksy-list-label';
+        label.textContent = node.label;
+        row.append(toggle, label);
+
         if (node.name !== undefined) {
             row.className = 'ksy-list-item';
             row.dataset.name = node.name;
@@ -447,69 +732,186 @@ function updateKsySchemaList(): void {
                 badge.textContent = '部品';
                 row.append(' ', badge);
             }
-            row.title = `${node.name}（ダブルクリックまたは F2 で名前を変更）`;
-            // クリックでフォーカスを受け取れるようにし、F2 で名前変更できるようにする
-            row.tabIndex = 0;
-            const editingName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
+            row.title = `${node.name}（ダブルクリックまたは F2 で名前を変更、Alt+↑↓ で並べ替え）`;
             row.classList.toggle('selected', node.name === editingName);
-            row.addEventListener('dblclick', () => startSchemaRename(row));
-            row.addEventListener('keydown', (e) => {
-                if (e.key === 'F2') {
-                    e.preventDefault();
-                    startSchemaRename(row);
-                }
-            });
         } else {
             row.className = 'ksy-list-group';
+            row.title = `${node.path}（クリックで開閉、Alt+↑↓ で並べ替え）`;
         }
         rows.push(row);
     });
-    list.replaceChildren(...rows);
+    ksySchemaList.replaceChildren(...rows);
 
-    // クリックでスキーマをロード
-    list.querySelectorAll<HTMLLIElement>('.ksy-list-item').forEach(item => {
-        item.addEventListener('click', () => {
-            const name = item.dataset.name!;
-            const content = loadKsy(name);
-            if (!content) return;
+    const currentPath = focusPath ?? ksyListCurrentPath;
+    const current = rows.find(row => row.dataset.path === currentPath)
+        ?? rows.find(row => row.classList.contains('selected'))
+        ?? rows[0];
+    current.tabIndex = 0;
+    if (focusPath !== undefined) {
+        current.focus();
+    }
+}
 
-            const textArea = document.querySelector<HTMLTextAreaElement>('#ksyText')!;
-            const saveNameInput = document.querySelector<HTMLInputElement>('#ksy-save-name')!;
-            
-            // 現在編集中のスキーマ名と内容を取得
-            const currentName = saveNameInput.value.trim();
-            const currentContent = textArea.value;
-            
-            // 別のスキーマをクリックした場合、編集中の内容があるか確認
-            if (currentName !== name && currentContent.trim() !== '') {
-                const originalContent = currentName ? loadKsy(currentName) : null;
-                // GUIビルダーでの編集はテキストエリアに出ないので、GUI側の変更も確認する
-                // 保存時は前後の空白を除いて保存するため、比較も前後の空白を除いて行う
-                const hasChanges = originalContent?.trim() !== currentContent.trim()
-                    || (typeof (window as any).hasUnsavedGuiChanges === 'function' && (window as any).hasUnsavedGuiChanges());
-                
-                if (hasChanges) {
-                    if (!confirm(`「${currentName || '新規スキーマ'}」の変更内容が失われます。破棄してよろしいですか？`)) {
-                        return;
-                    }
-                }
+/** 一覧の行の階層を開閉する */
+function toggleKsyListRow(row: HTMLLIElement): void {
+    if (!row.hasAttribute('aria-expanded')) return;
+    const path = row.dataset.path!;
+    setSchemaPathCollapsed(path, row.getAttribute('aria-expanded') === 'true');
+    updateKsySchemaList(path);
+}
+
+/** 一覧の項目を同じ階層の中で上 / 下へ動かす（パーサー選択の並びも変わる） */
+function moveKsyListItem(path: string, delta: -1 | 1): void {
+    if (!moveSchemaInOrder(path, delta)) return;
+    updateKsySchemaList(path);
+    updateParserSelect();
+}
+
+/** 一覧でクリックしたスキーマをエディタに読み込む */
+function loadSchemaFromList(item: HTMLLIElement): void {
+    const name = item.dataset.name!;
+    const content = loadKsy(name);
+    if (!content) return;
+
+    const textArea = document.querySelector<HTMLTextAreaElement>('#ksyText')!;
+    const saveNameInput = document.querySelector<HTMLInputElement>('#ksy-save-name')!;
+
+    // 現在編集中のスキーマ名と内容を取得
+    const currentName = saveNameInput.value.trim();
+    const currentContent = textArea.value;
+
+    // 別のスキーマをクリックした場合、編集中の内容があるか確認
+    if (currentName !== name && currentContent.trim() !== '') {
+        const originalContent = currentName ? loadKsy(currentName) : null;
+        // GUIビルダーでの編集はテキストエリアに出ないので、GUI側の変更も確認する
+        // 保存時は前後の空白を除いて保存するため、比較も前後の空白を除いて行う
+        const hasChanges = originalContent?.trim() !== currentContent.trim()
+            || (typeof (window as any).hasUnsavedGuiChanges === 'function' && (window as any).hasUnsavedGuiChanges());
+
+        if (hasChanges) {
+            if (!confirm(`「${currentName || '新規スキーマ'}」の変更内容が失われます。破棄してよろしいですか？`)) {
+                return;
             }
+        }
+    }
 
-            textArea.value = content;
-            saveNameInput.value = name;
-            document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = isKsyPart(name);
-            // 選択状態を表示
-            list.querySelectorAll('.ksy-list-item').forEach(i => i.classList.remove('selected'));
-            item.classList.add('selected');
-            
-            // もしGUIビルダーが表示中であれば、GUIのフィールドも最新の内容で同期する
-            const tabGui = document.querySelector<HTMLButtonElement>('#ksy-tab-gui');
-            if (tabGui && tabGui.classList.contains('active')) {
-                if (typeof (window as any).syncYamlToGui === 'function') {
-                    (window as any).syncYamlToGui();
-                }
+    textArea.value = content;
+    saveNameInput.value = name;
+    document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = isKsyPart(name);
+    // 選択状態を表示
+    ksySchemaList.querySelectorAll('.ksy-list-item').forEach(i => i.classList.remove('selected'));
+    item.classList.add('selected');
+
+    // もしGUIビルダーが表示中であれば、GUIのフィールドも最新の内容で同期する
+    const tabGui = document.querySelector<HTMLButtonElement>('#ksy-tab-gui');
+    if (tabGui && tabGui.classList.contains('active')) {
+        if (typeof (window as any).syncYamlToGui === 'function') {
+            (window as any).syncYamlToGui();
+        }
+    }
+}
+
+ksySchemaList.addEventListener('focusin', (e) => {
+    const row = (e.target as HTMLElement).closest<HTMLLIElement>('li[data-path]');
+    if (!row) return;
+    ksyListCurrentPath = row.dataset.path!;
+    ksySchemaList.querySelectorAll<HTMLLIElement>('li[data-path]').forEach(r => r.tabIndex = r === row ? 0 : -1);
+});
+
+ksySchemaList.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const row = target.closest<HTMLLIElement>('li[data-path]');
+    if (!row) return;
+    // ▾ / ▸ と、スキーマではない途中の階層の行はクリックで開閉する
+    if (target.closest('[data-toggle]') || row.dataset.name === undefined) {
+        toggleKsyListRow(row);
+        return;
+    }
+    loadSchemaFromList(row);
+});
+
+ksySchemaList.addEventListener('dblclick', (e) => {
+    const target = e.target as HTMLElement;
+    const row = target.closest<HTMLLIElement>('li.ksy-list-item');
+    if (row && !target.closest('[data-toggle]')) {
+        startSchemaRename(row);
+    }
+});
+
+ksySchemaList.addEventListener('keydown', (e) => {
+    const row = e.target as HTMLElement;
+    if (!(row instanceof HTMLLIElement) || row.dataset.path === undefined) return;
+    const rows = [...ksySchemaList.querySelectorAll<HTMLLIElement>('li[data-path]')];
+    const index = rows.indexOf(row);
+    const expanded = row.getAttribute('aria-expanded');
+
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        moveKsyListItem(row.dataset.path, e.key === 'ArrowUp' ? -1 : 1);
+        return;
+    }
+    switch (e.key) {
+        case 'F2':
+            if (row.dataset.name === undefined) return;
+            startSchemaRename(row);
+            break;
+        case 'ArrowDown':
+            rows[index + 1]?.focus();
+            break;
+        case 'ArrowUp':
+            rows[index - 1]?.focus();
+            break;
+        case 'Home':
+            rows[0]?.focus();
+            break;
+        case 'End':
+            rows[rows.length - 1]?.focus();
+            break;
+        case 'ArrowRight':
+            // 閉じた階層は開き、開いた階層は最初の子へ
+            if (expanded === 'false') {
+                toggleKsyListRow(row);
+            } else if (expanded === 'true') {
+                rows[index + 1]?.focus();
             }
-        });
+            break;
+        case 'ArrowLeft': {
+            // 開いた階層は閉じ、それ以外は親の階層へ
+            if (expanded === 'true') {
+                toggleKsyListRow(row);
+            } else {
+                const depth = Number(row.dataset.depth);
+                rows.slice(0, index).findLast(r => Number(r.dataset.depth) < depth)?.focus();
+            }
+            break;
+        }
+        case 'Enter':
+        case ' ':
+            if (row.dataset.name !== undefined) {
+                loadSchemaFromList(row);
+            } else {
+                toggleKsyListRow(row);
+            }
+            break;
+        default:
+            return;
+    }
+    e.preventDefault();
+});
+
+// ▲▼ボタン: 一覧で最後に選んだ項目を動かす（ボタンを押してもフォーカスは一覧の行に戻す）
+for (const [id, delta] of [['#ksy-move-up', -1], ['#ksy-move-down', 1]] as const) {
+    const button = document.querySelector<HTMLButtonElement>(id)!;
+    button.addEventListener('mousedown', e => e.preventDefault());
+    button.addEventListener('click', () => {
+        // フォーカスが一覧の行にあればその行、なければ最後にフォーカスした行
+        const focusedRow = document.activeElement instanceof HTMLLIElement && ksySchemaList.contains(document.activeElement)
+            ? document.activeElement.dataset.path
+            : undefined;
+        const path = focusedRow ?? ksyListCurrentPath;
+        if (path) {
+            moveKsyListItem(path, delta);
+        }
     });
 }
 
@@ -703,6 +1105,123 @@ structureSearchInput.addEventListener('keydown', (e) => {
     }
 });
 
+// ==========================================
+// ハイライトの色（4段階。localStorage に保存）
+// 段階1が選んだ項目から一番遠い外側、段階4が選んだ項目そのもの
+// ==========================================
+const HIGHLIGHT_COLOR_STORAGE_KEY = 'display:highlight-colors';
+const DEFAULT_HIGHLIGHT_COLORS = ['#ffebee', '#ffcdd2', '#ef9a9a', '#df8a8a'];
+const HIGHLIGHT_LEVEL_LABELS = ['1（外側）', '2', '3', '4（選択中）'];
+
+function loadHighlightColors(): string[] {
+    try {
+        const saved = JSON.parse(localStorage.getItem(HIGHLIGHT_COLOR_STORAGE_KEY) ?? 'null');
+        if (Array.isArray(saved) && saved.length === HIGHLIGHT_LEVELS
+            && saved.every(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))) {
+            return saved;
+        }
+    } catch {
+        // 読めなければ既定の色
+    }
+    return [...DEFAULT_HIGHLIGHT_COLORS];
+}
+
+function applyHighlightColors(colors: string[]): void {
+    colors.forEach((color, index) => document.documentElement.style.setProperty(`--highlight-${index + 1}`, color));
+}
+
+let highlightColors = loadHighlightColors();
+applyHighlightColors(highlightColors);
+
+const highlightColorButton = document.querySelector<HTMLButtonElement>('#highlight-color-btn')!;
+const highlightColorPopover = document.createElement('div');
+highlightColorPopover.className = 'highlight-color-popover';
+highlightColorPopover.setAttribute('role', 'dialog');
+highlightColorPopover.setAttribute('aria-label', 'ハイライトの色');
+highlightColorPopover.hidden = true;
+document.body.appendChild(highlightColorPopover);
+
+function renderHighlightColorPopover(): void {
+    highlightColorPopover.innerHTML = `
+        <div class="highlight-color-title">ハイライトの色</div>
+        <p class="highlight-color-note">選んだ項目と、その外側の3段まで色を付けます</p>
+        ${highlightColors.map((color, index) => `
+            <label class="highlight-color-row">
+                <input type="color" data-level="${index}" value="${color}">
+                <span class="highlight-color-sample" style="background-color: var(--highlight-${index + 1})">AA 55</span>
+                <span>${HIGHLIGHT_LEVEL_LABELS[index]}</span>
+            </label>`).join('')}
+        <div class="highlight-color-actions">
+            <button type="button" data-action="reset">既定に戻す</button>
+            <button type="button" data-action="close">閉じる</button>
+        </div>`;
+}
+
+function saveHighlightColors(): void {
+    try {
+        localStorage.setItem(HIGHLIGHT_COLOR_STORAGE_KEY, JSON.stringify(highlightColors));
+    } catch {
+        // 保存できなくても、このページを開いている間は有効
+    }
+}
+
+function closeHighlightColorPopover(): void {
+    highlightColorPopover.hidden = true;
+    highlightColorButton.setAttribute('aria-expanded', 'false');
+}
+
+highlightColorButton.addEventListener('click', () => {
+    if (!highlightColorPopover.hidden) {
+        closeHighlightColorPopover();
+        return;
+    }
+    renderHighlightColorPopover();
+    highlightColorPopover.hidden = false;
+    highlightColorButton.setAttribute('aria-expanded', 'true');
+    // ボタンの下に出す（画面の右端からはみ出さないようにする）
+    const rect = highlightColorButton.getBoundingClientRect();
+    const width = highlightColorPopover.offsetWidth;
+    highlightColorPopover.style.top = `${rect.bottom + 4}px`;
+    highlightColorPopover.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+    highlightColorPopover.querySelector<HTMLInputElement>('input[type="color"]')?.focus();
+});
+
+highlightColorPopover.addEventListener('input', (event) => {
+    const input = (event.target as HTMLElement).closest<HTMLInputElement>('input[type="color"]');
+    if (!input) return;
+    highlightColors[Number(input.dataset.level)] = input.value;
+    applyHighlightColors(highlightColors);
+    saveHighlightColors();
+});
+
+highlightColorPopover.addEventListener('click', (event) => {
+    const action = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]')?.dataset.action;
+    if (action === 'reset') {
+        highlightColors = [...DEFAULT_HIGHLIGHT_COLORS];
+        applyHighlightColors(highlightColors);
+        saveHighlightColors();
+        renderHighlightColorPopover();
+    } else if (action === 'close') {
+        closeHighlightColorPopover();
+        highlightColorButton.focus();
+    }
+});
+
+highlightColorPopover.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+        closeHighlightColorPopover();
+        highlightColorButton.focus();
+    }
+});
+
+document.addEventListener('mousedown', (event) => {
+    if (highlightColorPopover.hidden) return;
+    const target = event.target as Node;
+    if (!highlightColorPopover.contains(target) && !highlightColorButton.contains(target)) {
+        closeHighlightColorPopover();
+    }
+});
+
 // 構造ツリーで説明（doc）を項目名の下に表示するか。CSS のクラスで切り替えるだけなので描き直しは不要
 const SHOW_DOC_STORAGE_KEY = 'display:show-doc';
 const structureWrapper = document.querySelector<HTMLDivElement>('.details-wrapper')!;
@@ -822,6 +1341,7 @@ dumpLogSplitPattern.value = defaultDumpLogSplitPattern;
 const dumpLogRecordsElement = document.querySelector<HTMLDivElement>('#dump-log-records')!;
 const dumpLogFilterInput = document.querySelector<HTMLInputElement>('#dump-log-filter')!;
 const hexTextInput = document.querySelector<HTMLTextAreaElement>('#hex-text-input')!;
+const dropZone = document.querySelector<HTMLDivElement>('#drop-zone')!;
 
 // 狭い画面のダンプログ表示は2x2のグリッドになるため、列幅のドラッグ変更は無効にする（style.css と同じ条件）
 const narrowLayoutQuery = window.matchMedia('(max-width: 900px)');
@@ -835,15 +1355,80 @@ dumpLogModeInput.addEventListener('change', async () => {
     dumpLogLayout.classList.toggle('dump-log-layout', dumpLogMode);
     applyColumnLayout();
     hexTextInput.placeholder = dumpLogMode
-        ? 'ダンプログを貼り付け (区切りの正規表現でレコードに分割)'
+        ? '複数のデータを含むテキストを貼り付け (区切りの正規表現で分割)'
         : 'Hexテキスト入力 (例: 01 02 0A... 入力すると自動パースされます)';
     hexTextInput.style.height = dumpLogMode ? '180px' : '60px';
 
-    if (sourceFile) {
-        await loadFile(sourceFile);
-    } else {
+    if (inputMode === 'text') {
         hexTextInput.dispatchEvent(new Event('input'));
+    } else if (sourceFile) {
+        await loadFile(sourceFile);
     }
+});
+
+// ==========================================
+// 入力方法（ファイル / テキスト）の切り替え
+// 選んでいない方の入力は受け付けない。切り替えると、切り替え先の入力内容で表示し直す
+// ==========================================
+type InputMode = 'file' | 'text';
+const INPUT_MODE_STORAGE_KEY = 'input:mode';
+let inputMode: InputMode = 'file';
+// ファイル入力で最後に読み込んだファイル（テキスト入力から戻ったときに表示し直すため）
+let lastInputFile: File | null = null;
+const textInputSection = document.querySelector<HTMLDivElement>('#text-input-section')!;
+const inputModeRadios = document.querySelectorAll<HTMLInputElement>('input[name="input-mode"]');
+
+// 入力内容がないときの表示（何も読み込んでいない状態）に戻す
+function clearInputSource(): void {
+    if (textParseTimeout) {
+        clearTimeout(textParseTimeout);
+        textParseTimeout = null;
+    }
+    sourceFile = null;
+    sourceText = null;
+    editableData = null;
+    currentFileName = '';
+    document.querySelector<HTMLSpanElement>('#current-file-name')!.textContent = '';
+    document.querySelector<HTMLButtonElement>('#download-btn')!.disabled = true;
+    clearError();
+    clearDisplayedParseResult();
+    updateExtMappingInfo();
+    if (dumpLogMode) {
+        processDumpLog('');
+    }
+}
+
+async function setInputMode(mode: InputMode, reload: boolean): Promise<void> {
+    inputMode = mode;
+    inputModeRadios.forEach(radio => radio.checked = radio.value === mode);
+    dropZone.hidden = mode !== 'file';
+    textInputSection.hidden = mode !== 'text';
+    try {
+        localStorage.setItem(INPUT_MODE_STORAGE_KEY, mode);
+    } catch {
+        // 保存できなくても切り替えは続ける
+    }
+    if (!reload) return;
+
+    if (mode === 'file') {
+        if (lastInputFile) {
+            await loadFile(lastInputFile);
+        } else {
+            clearInputSource();
+        }
+    } else if (hexTextInput.value.trim()) {
+        hexTextInput.dispatchEvent(new Event('input'));
+    } else {
+        clearInputSource();
+    }
+}
+
+inputModeRadios.forEach(radio => {
+    radio.addEventListener('change', () => {
+        if (radio.checked) {
+            void setInputMode(radio.value as InputMode, true);
+        }
+    });
 });
 
 dumpLogSplitPattern.addEventListener('change', () => {
@@ -879,13 +1464,20 @@ dumpLogFilterInput.addEventListener('input', () => {
     }
 });
 
+try {
+    if (localStorage.getItem(INPUT_MODE_STORAGE_KEY) === 'text') {
+        void setInputMode('text', false);
+    }
+} catch {
+    // 読めなければファイル入力のまま
+}
+
 // ドロップゾーンのクリックでファイル選択
 document.querySelector<HTMLDivElement>('#drop-zone')!.addEventListener('click', () => {
     document.querySelector<HTMLInputElement>('#fileInput')!.click();
 });
 
 // ドラッグ＆ドロップ対応
-const dropZone = document.querySelector<HTMLDivElement>('#drop-zone')!;
 
 dropZone.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -900,13 +1492,15 @@ dropZone.addEventListener('drop', async (e) => {
     e.preventDefault();
     dropZone.classList.remove('drag-over');
     
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+    if (inputMode === 'file' && e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
         await loadFile(e.dataTransfer.files[0]);
     }
 });
 
 // クリップボードからのペースト対応
 document.addEventListener('paste', async (e) => {
+    // ファイルの貼り付けはファイル入力のときだけ受け付ける
+    if (inputMode !== 'file') return;
     const items = e.clipboardData?.items;
     if (!items) return;
     
@@ -981,6 +1575,7 @@ async function loadFile(file: File): Promise<void> {
     }
     try {
         sourceFile = file;
+        lastInputFile = file;
         currentFileName = file.name;
         if (dumpLogMode) {
             sourceText = await file.text();
@@ -1715,6 +2310,10 @@ function displayParseResult(parseResult: BinaryRange): void {
         <option value="2048" ${bytesPerPage === 2048 ? 'selected' : ''}>2KB</option>
         <option value="4096" ${bytesPerPage === 4096 ? 'selected' : ''}>4KB</option>
     </select>
+    <label for="hex-bytes-per-row-select" style="margin-left: 16px;">1行:</label>
+    <select id="hex-bytes-per-row-select" title="Hex テーブルの1行あたりのバイト数">
+        ${HEX_BYTES_PER_ROW_CHOICES.map(n => `<option value="${n}" ${hexBytesPerRow === n ? 'selected' : ''}>${n}B</option>`).join('')}
+    </select>
     `
     document.querySelector<HTMLDivElement>('#hex-table-control')!.innerHTML = pagingControl;
     document.querySelector<HTMLDivElement>('#hex-table')!.innerHTML = toHexTableHtmlString(parseResult);
@@ -1735,6 +2334,20 @@ function displayParseResult(parseResult: BinaryRange): void {
         document.querySelector<HTMLDivElement>('#display-range-text')!.innerHTML = `(${pagingIndex * bytesPerPage} ~ ${(pagingIndex + 1) * bytesPerPage - 1}byte)`
     });
 
+    // 1行あたりのバイト数の変更（ページはそのまま、表だけ描き直す）
+    document.querySelector<HTMLSelectElement>('#hex-bytes-per-row-select')!.addEventListener('change', (e) => {
+        hexBytesPerRow = Number((e.target as HTMLSelectElement).value);
+        try {
+            localStorage.setItem(HEX_BYTES_PER_ROW_STORAGE_KEY, String(hexBytesPerRow));
+        } catch {
+            // 保存できなくても表示は切り替える
+        }
+        const pagingInput = document.querySelector<HTMLInputElement>('#paging-index-input')!;
+        const currentPage = parseInt(pagingInput.value) || 0;
+        document.querySelector<HTMLDivElement>('#hex-table')!.innerHTML = toHexTableHtmlString(parseResult, currentPage);
+        refreshHexHighlight();
+    });
+
     // 表示バイト数変更
     document.querySelector<HTMLSelectElement>('#bytes-per-page-select')!.addEventListener('change', (e) => {
         const pagingInput = document.querySelector<HTMLInputElement>('#paging-index-input')!;
@@ -1751,6 +2364,19 @@ function displayParseResult(parseResult: BinaryRange): void {
         document.querySelector<HTMLDivElement>('#hex-table')!.innerHTML = toHexTableHtmlString(parseResult, adjustedPage);
         document.querySelector<HTMLDivElement>('#display-range-text')!.innerHTML = `(${adjustedPage * bytesPerPage} ~ ${(adjustedPage + 1) * bytesPerPage - 1}byte)`;
     });
+}
+
+/** Hex テーブルを描き直したあと、構造ツリーで選択中の範囲のハイライトを Hex にも付け直す */
+function refreshHexHighlight(): void {
+    if (!currentParseResult) return;
+    const selected = [...document.querySelectorAll<HTMLElement>('.details-wrapper details')]
+        .filter(details => parseInt(details.dataset.highlight!) > 0)
+        .reduce<HTMLElement | null>((acc, details) =>
+            !acc || parseInt(details.dataset.highlight!) >= parseInt(acc.dataset.highlight!) ? details : acc, null);
+    if (!selected) return;
+    const highlightRangeList = getRangeContainsList(currentParseResult, parseInt(selected.dataset.offset!), parseInt(selected.dataset.length!));
+    highlightRangeList.shift(); // 最初の要素は全体なので削除
+    document.querySelectorAll<HTMLTableCellElement>('#hex-table td').forEach(td => highlight(td, highlightRangeList));
 }
 
 /**
@@ -1861,13 +2487,19 @@ function setupStructureEventListeners(): void {
     new ResizeObserver(scheduleStickySummaryOffsets).observe(structureWrapper);
 
     structureWrapper.addEventListener('click', (e) => {
-        // 配列の「表で表示」ボタン: details の開閉はせず、表のモーダルを開く
+        // 配列・構造の「表で表示」ボタン: details の開閉はせず、表のモーダルを開く
         const tableButton = (e.target as HTMLElement).closest<HTMLButtonElement>('.array-table-btn');
         if (tableButton) {
             e.preventDefault();
-            const array = findRangeOfDetails(tableButton.closest<HTMLElement>('details[data-offset]'));
-            if (array?.isArray) {
-                openArrayTable(array, { interpret: getInterpretOptions(), onJump: revealRangeInStructure });
+            const range = findRangeOfDetails(tableButton.closest<HTMLElement>('details[data-offset]'));
+            const tableOptions = { interpret: getInterpretOptions(), onJump: revealRangeInStructure };
+            if (range?.isArray) {
+                openArrayTable(range, tableOptions);
+            } else if (range && range.subRanges.length > 0) {
+                // 1件の構造は、それだけを要素に持つ配列として 1 行の表で表示する
+                const single = new BinaryRange(range.data, range.name, null, [range], range.doc);
+                single.isArray = true;
+                openArrayTable(single, tableOptions);
             }
             return;
         }
@@ -2180,6 +2812,11 @@ setupHexTableEventListeners();
 setupStructureEventListeners();
 
 
+/**
+ * 要素（Hex のセル / 構造ツリーの details）にハイライトの段階を付ける。
+ * highlightRangeList は外側から選んだ項目までの範囲。色を付けるのは内側の HIGHLIGHT_LEVELS 段だけで、
+ * それより深い項目を選んだときは、外側の段から順に色を外す（選んだ項目がいつも一番濃い段になる）
+ */
 const highlight = (element: HTMLElement, highlightRangeList: BinaryRange[]) => {
     if (element.dataset.offset === undefined)
         return;
@@ -2190,7 +2827,8 @@ const highlight = (element: HTMLElement, highlightRangeList: BinaryRange[]) => {
         : 1;
 
     const matchingRanges = highlightRangeList.filter(range => range.contains(offset, length));
-    element.dataset.highlight = matchingRanges.length.toString();
+    const hiddenOuterLevels = Math.max(0, highlightRangeList.length - HIGHLIGHT_LEVELS);
+    element.dataset.highlight = Math.max(0, matchingRanges.length - hiddenOuterLevels).toString();
 }
 
 // XSS対策: HTMLエスケープ関数
@@ -2210,18 +2848,18 @@ const toHexTableHtmlString = (hexRange: BinaryRange, pageIndex: number = 0): str
                 <thead>
                     <tr>
                         <th>Pos</th>
-                        ${[...Array(16)].map((_, i) => i).reduce((acc, b) => acc + `<th>${b.toString(16).toUpperCase()}</th>`, "")}
+                        ${[...Array(hexBytesPerRow)].map((_, i) => i).reduce((acc, b) => acc + `<th>${b.toString(16).toUpperCase()}</th>`, "")}
                     </tr>
                 </thead>
                     ${
-                        chunk(displayArray, 16)
+                        chunk(displayArray, hexBytesPerRow)
                             .reduce((acc, r, rowIndex) =>
                                 acc + `<tr>
                                             <th>
-                                                ${(rowIndex + (pageIndex * bytesPerPage / 16)).toString(16).toUpperCase()}
+                                                ${(pageIndex * bytesPerPage + rowIndex * hexBytesPerRow).toString(16).toUpperCase()}
                                             </th>
                                                 ${r.reduce((acc2, b, colIndex) => 
-                                                    acc2 + `<td data-offset="${rowIndex * 16 + colIndex + offset}" 
+                                                    acc2 + `<td data-offset="${rowIndex * hexBytesPerRow + colIndex + offset}" 
                                                                 data-highlight="0">
                                                                 ${byteToString(b)}
                                                             </td>`, "")}
@@ -2233,18 +2871,23 @@ const toHexTableHtmlString = (hexRange: BinaryRange, pageIndex: number = 0): str
         `;
 }
 
-const toStructureHtmlString = (segment: BinaryRange): string => {
+const toStructureHtmlString = (segment: BinaryRange, parentIsArray = false): string => {
     // 説明は <summary> の中に置き、折りたたんでいても見えるようにする（表示/非表示は CSS のクラスで切り替える）
     const docHtml = segment.doc ? `<span class="structure-doc">${escapeHtml(segment.doc)}</span>` : '';
-    const arrayHtml = !segment.isArray ? ''
-        : segment.subRanges.length > 0
+    // 配列は「表で表示（N件）」、配列の要素ではない構造（子を持つ項目）は 1 行の表で見られる「表」ボタンを付ける
+    // （配列の要素は親の配列の表で見られるので付けない）
+    const arrayHtml = segment.isArray
+        ? segment.subRanges.length > 0
             ? `<button type="button" class="array-table-btn" title="この配列を表形式で表示">▦ 表で表示（${segment.subRanges.length}件）</button>`
-            : '<span class="array-table-empty">（0件）</span>';
+            : '<span class="array-table-empty">（0件）</span>'
+        : segment.subRanges.length > 0 && !parentIsArray
+            ? '<button type="button" class="array-table-btn struct-table-btn" title="この構造を表形式（1行）で表示">▦ 表</button>'
+            : '';
     return `
 <details data-name="${encodeURIComponent(segment.name)}" data-offset="${segment.data.byteOffset}" data-length="${segment.data.byteLength}" data-highlight="0">
   <summary><span class="cancel-toggle"> ${escapeHtml(segment.name)} (${rangeToString(segment)})</span>${arrayHtml}${docHtml}</summary>
     ${escapeHtml(segment.interpret(getInterpretOptions()))}
-    ${segment.subRanges.reduce((acc, child) => acc + toStructureHtmlString(child), "")}
+    ${segment.subRanges.reduce((acc, child) => acc + toStructureHtmlString(child, segment.isArray === true), "")}
 </details>
 `;
 }
@@ -2264,6 +2907,7 @@ const rangeToString = (range: BinaryRange): string => {
 // ==========================================
 let textParseTimeout: number | null = null;
 document.querySelector<HTMLTextAreaElement>('#hex-text-input')?.addEventListener('input', async (e) => {
+    if (inputMode !== 'text') return;
     const textarea = e.target as HTMLTextAreaElement;
     const text = textarea.value;
     sourceFile = null;
@@ -2466,17 +3110,15 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
                 <option value="strz">NULL終端文字列</option>
                 <option value="bytes">バイト配列</option>
             `;
-            // 保存済みスキーマ: 編集中のスキーマと同じグループのものはグループ名を省略した名前で候補に出す
-            // （自分自身を型にすると無限に再帰するので候補から外す）
+            // 保存済みスキーマ: 編集中のスキーマのサブパーサーは自分の名前を、同じグループのものはグループ名を省略した名前で候補に出す
+            // （自分自身を型にすると無限に再帰するので候補から外す。
+            //   サブパーサーや同じグループのスキーマと同じ名前になって、このスキーマからは参照できないものも出さない）
             const editingName = ksySaveNameInput?.value.trim() ?? '';
-            const candidates = listKsyNames()
+            listKsyNames()
                 .filter(name => name !== editingName)
-                .map(name => ({ name, value: editingName ? getRelativeSchemaName(editingName, name) : name }));
-            // 同じグループのスキーマと同じ名前になるフルネームのスキーマは、相対名が優先されてこのスキーマからは参照できないので出さない
-            const relativeValues = new Set(candidates.filter(c => c.value !== c.name).map(c => c.value));
-            candidates
-                .filter(c => c.value !== c.name || !relativeValues.has(c.value))
-                .forEach(({ name, value }) => {
+                .forEach(name => {
+                    const value = editingName ? getRelativeSchemaName(editingName, name, hasKsy) : name;
+                    if (value === null) return;
                     const label = value === name ? '保存済みスキーマ' : `保存済みスキーマ（${name}）`;
                     dataList!.append(new Option(label, value));
                 });
