@@ -6,6 +6,10 @@
 
 **[https://pecology.github.io/BinaryViewer/](https://pecology.github.io/BinaryViewer/)**
 
+## 📖 説明書
+
+画面の各項目の説明と使い方は **[説明書（docs/manual.md）](docs/manual.md)** を参照してください。
+
 ## 機能
 
 - バイナリファイルの16進数表示
