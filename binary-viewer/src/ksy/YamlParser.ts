@@ -87,7 +87,7 @@ function parseObject(context: ParseContext, minIndent: number): YamlObject {
         // キー: 値 のパース
         const colonIndex = content.indexOf(':');
         if (colonIndex === -1) {
-            throw new Error(`Invalid YAML at line ${line.lineNumber}: expected "key: value"`);
+            throw new Error(`YAML の ${line.lineNumber} 行目が読めません（「キー: 値」の形になっていません）`);
         }
 
         const key = content.substring(0, colonIndex).trim();

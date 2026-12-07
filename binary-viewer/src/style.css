@@ -509,7 +509,7 @@ body.column-resizing {
   background: #e8f0fe;
 }
 
-/* パーサー管理の「部品」チェックと、一覧の「部品」の印 */
+/* パーサー管理の「選択肢に出さない」チェックと、一覧の「非表示」の印 */
 .ksy-part-toggle {
   display: flex;
   align-items: center;
@@ -544,10 +544,14 @@ body.column-resizing {
   font-size: 12px;
 }
 
-.array-table th {
+/* 見出しは入れ子を展開すると複数段になるので、段ごとではなく thead ごと上に固定する */
+.array-table thead {
   position: sticky;
   top: 0;
   z-index: 1;
+}
+
+.array-table th {
   padding: 4px 10px;
   border: 1px solid #ddd;
   background: #f5f5f5;
@@ -555,6 +559,17 @@ body.column-resizing {
   color: #333;
   text-align: right;
   white-space: nowrap;
+}
+
+/* 展開できる（入れ子の構造の）列の見出し。クリックで展開・折りたたみ */
+.array-table th.array-table-group {
+  cursor: pointer;
+  color: #1a73e8;
+  text-align: center;
+}
+
+.array-table th.array-table-group:hover {
+  background: #e8f0fe;
 }
 
 .array-table th small {
@@ -966,7 +981,25 @@ body.column-resizing {
   padding: 10px 20px;
   margin-top: 15px;
   max-width: 500px;
-  text-align: center;
+  text-align: left;
+  /* 「項目」「原因」を行に分けて出す */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* パースに失敗した項目（失敗した所までの結果の最後に出る） */
+.details-wrapper details.structure-error > summary {
+  color: #c62828;
+  font-weight: bold;
+}
+
+.structure-error-message {
+  display: block;
+  margin-left: 18px;
+  color: #c62828;
+  font-weight: normal;
+  font-size: 12px;
+  white-space: normal;
 }
 
 .input-row {
@@ -1241,7 +1274,7 @@ details > details {
   --highlight-1: #ffebee;
   --highlight-2: #ffcdd2;
   --highlight-3: #ef9a9a;
-  --highlight-4: #df8a8a;
+  --highlight-4: #ef5350;
 }
 
 *[data-highlight="1"] {
@@ -1482,6 +1515,8 @@ thead th {
 .gui-field-row {
   min-width: 0;
   width: 100%;
+  /* 余白と枠線を幅に含める（含めないと、左の一覧を広げたときに行が右にはみ出す） */
+  box-sizing: border-box;
 }
 
 .gui-field-row > div {
@@ -1897,4 +1932,13 @@ thead th {
 
 .ksy-export-import-row button:hover {
   background: #f5f5f5;
+}
+
+/* バージョン表記（入力パネルの見出しの横に小さく） */
+.app-version {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: normal;
+  color: #999;
+  cursor: default;
 }

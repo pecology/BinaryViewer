@@ -7,7 +7,9 @@
  * 変更した幅は localStorage に保存する。
  */
 
-const STORAGE_KEY = 'layout:column-widths';
+import { storageKey } from './storageKeys.ts';
+
+const STORAGE_KEY = storageKey('layout:column-widths');
 /** 列の最小幅（px） */
 const MIN_COLUMN_WIDTH = 120;
 

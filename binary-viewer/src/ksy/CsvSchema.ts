@@ -85,7 +85,7 @@ function toScalar(cell: string): string | number {
 export function csvToSchemaObject(text: string): YamlObject {
     const rows = parseCsv(text);
     if (rows.length === 0) {
-        throw new Error('CSV is empty');
+        throw new Error('CSV が空です');
     }
 
     const header = rows[0].map(h => h.trim().toLowerCase());
@@ -94,7 +94,7 @@ export function csvToSchemaObject(text: string): YamlObject {
         idx[col] = header.indexOf(col);
     }
     if (idx.scope < 0 || idx.id < 0 || idx.type < 0) {
-        throw new Error('CSV header must contain scope, id, type columns');
+        throw new Error('CSV の1行目（見出し）には scope, id, type の列が必要です');
     }
     const get = (row: string[], col: Column): string => (idx[col] >= 0 ? row[idx[col]] ?? '' : '');
 
@@ -152,7 +152,7 @@ export function csvToSchemaObject(text: string): YamlObject {
         if (contents) {
             field['contents'] = contents.split(';').map(s => {
                 const v = toScalar(s);
-                if (typeof v !== 'number') throw new Error(`CSV: contents must be numbers (row ${r + 1}: "${s}")`);
+                if (typeof v !== 'number') throw new Error(`CSV の ${r + 1} 行目: contents は数値で書いてください（"${s}"）`);
                 return v;
             });
         }
@@ -307,6 +307,24 @@ function textToObject(text: string): YamlObject {
 
 export function convertSchemaTextToCsv(text: string): string {
     return schemaObjectToCsv(textToObject(text));
+}
+
+/**
+ * スキーマのうち、GUIビルダーで編集しない部分（トップレベルの doc と types）だけを YAML にして返す（なければ空文字）
+ * GUIビルダーは meta と seq しか扱わないので、YAML に戻すときにこれを後ろに付けて、types などが消えないようにする
+ */
+export function extractNonGuiSchemaYaml(text: string): string {
+    const obj = textToObject(text);
+    const out: string[] = [];
+    if (typeof obj['doc'] === 'string') {
+        out.push(...yamlEntry('doc', obj['doc'], ''));
+    }
+    const full = schemaObjectToYaml({ meta: {}, seq: [], types: obj['types'] ?? null });
+    const typesIndex = full.indexOf('\ntypes:\n');
+    if (typesIndex >= 0) {
+        out.push(full.substring(typesIndex + 1).replace(/\n$/, ''));
+    }
+    return out.length > 0 ? out.join('\n') + '\n' : '';
 }
 
 export function convertSchemaTextToYaml(text: string): string {

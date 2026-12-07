@@ -2,13 +2,15 @@
  * KSYスキーマのlocalStorage管理
  */
 
+import { storageKey } from './storageKeys.ts';
 import { getSchemaTreePath } from './schemaTree.ts';
+import { getAllExtensionMappings, getParserForExtension, saveExtensionMapping, type ParserType } from './extensionMapping.ts';
 
-const KSY_PREFIX = 'ksy:';
-/** 「部品」フラグ（他のスキーマから型として使う専用で、パーサー選択に出さない）の保存キー */
-const KSY_PART_PREFIX = 'ksy-part:';
+const KSY_PREFIX = storageKey('ksy:');
+/** 「選択肢に出さない」フラグ（他のスキーマから型として使う専用で、パーサー選択に出さない）の保存キー */
+const KSY_PART_PREFIX = storageKey('ksy-part:');
 /** スキーマ一覧・パーサー選択での表示順（ツリーのノードの path の並び。JSON） */
-const KSY_ORDER_KEY = 'ksy-order';
+const KSY_ORDER_KEY = storageKey('ksy-order');
 
 /** 保存した表示順を読む（なければ空。空なら各階層は名前順になる） */
 export function loadSchemaOrder(): string[] {
@@ -77,12 +79,12 @@ export function deleteKsy(name: string): void {
     localStorage.removeItem(KSY_PART_PREFIX + name);
 }
 
-/** スキーマが「部品」か */
+/** スキーマが「選択肢に出さない」か */
 export function isKsyPart(name: string): boolean {
     return localStorage.getItem(KSY_PART_PREFIX + name) === '1';
 }
 
-/** スキーマの「部品」フラグを設定する */
+/** スキーマの「選択肢に出さない」フラグを設定する */
 export function setKsyPart(name: string, part: boolean): void {
     if (part) {
         localStorage.setItem(KSY_PART_PREFIX + name, '1');
@@ -121,7 +123,7 @@ export function renameKsy(oldName: string, newName: string): SaveResult {
     }
     const result = saveKsy(newName, content);
     if (result.success) {
-        // 「部品」フラグも新しい名前に引き継ぐ（deleteKsy で消える前に読む）
+        // 「選択肢に出さない」フラグも新しい名前に引き継ぐ（deleteKsy で消える前に読む）
         const part = isKsyPart(oldName);
         deleteKsy(oldName);
         setKsyPart(newName, part);
@@ -182,4 +184,92 @@ export function importKsy(data: Record<string, string>, overwrite: boolean = fal
         }
     }
     return { imported, errors };
+}
+
+/** エクスポートファイルの形式名（version 1 は「スキーマ名 → 中身」だけのオブジェクトで、この欄がない） */
+export const SCHEMA_BUNDLE_FORMAT = 'binary-viewer-schemas';
+export const SCHEMA_BUNDLE_VERSION = 2;
+
+/**
+ * エクスポートファイルの中身（version 2）
+ * スキーマの中身に加えて、「選択肢に出さない」の設定・表示順・拡張子の紐づけも持つ
+ */
+export interface SchemaBundle {
+    format: typeof SCHEMA_BUNDLE_FORMAT;
+    version: number;
+    /** スキーマ名 → スキーマの中身（YAML / CSV / JSON のテキスト） */
+    schemas: Record<string, string>;
+    /** パーサー選択に出さないスキーマの名前 */
+    hiddenFromPicker: string[];
+    /** スキーマ一覧の表示順（階層ツリーのノードの path の並び） */
+    order: string[];
+    /** 拡張子（ドット付き小文字）→ パーサー（"ksy:スキーマ名"） */
+    extensionMappings: Record<string, string>;
+}
+
+/** スキーマと、その設定（選択肢に出さない・表示順・拡張子の紐づけ）をまとめてエクスポートする */
+export function exportSchemaBundle(): SchemaBundle {
+    const schemas = exportAllKsy();
+    return {
+        format: SCHEMA_BUNDLE_FORMAT,
+        version: SCHEMA_BUNDLE_VERSION,
+        schemas,
+        hiddenFromPicker: Object.keys(schemas).filter(isKsyPart),
+        order: loadSchemaOrder(),
+        extensionMappings: getAllExtensionMappings(),
+    };
+}
+
+/** インポートするデータの、スキーマの部分（version 1 のファイルはオブジェクト全体がスキーマ） */
+export function getBundleSchemas(data: unknown): Record<string, string> {
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+        throw new Error('JSON の形式が違います（スキーマのエクスポートファイルを選んでください）');
+    }
+    const record = data as Record<string, unknown>;
+    if (record['format'] === SCHEMA_BUNDLE_FORMAT) {
+        const schemas = record['schemas'];
+        if (typeof schemas !== 'object' || schemas === null || Array.isArray(schemas)) {
+            throw new Error('エクスポートファイルに schemas がありません');
+        }
+        return schemas as Record<string, string>;
+    }
+    return record as Record<string, string>;
+}
+
+/**
+ * エクスポートファイルをインポートする（version 1 / 2 のどちらも読める）
+ * - スキーマ: 同名があれば overwrite のときだけ上書き
+ * - 選択肢に出さない: 取り込んだスキーマについて、ファイルの設定にそろえる
+ * - 表示順: 今の並びはそのままに、まだない path をファイルの順で後ろに足す（空の環境なら、そのまま復元される）
+ * - 拡張子の紐づけ: まだ紐づけのない拡張子は追加、既にあるものは overwrite のときだけ置き換える
+ */
+export function importSchemaBundle(data: unknown, overwrite: boolean): { imported: string[]; errors: string[]; mappings: number } {
+    const result = importKsy(getBundleSchemas(data), overwrite);
+    const record = data as Record<string, unknown>;
+    if (record['format'] !== SCHEMA_BUNDLE_FORMAT) {
+        return { ...result, mappings: 0 };
+    }
+
+    const hidden = Array.isArray(record['hiddenFromPicker']) ? record['hiddenFromPicker'] : [];
+    for (const name of result.imported) {
+        setKsyPart(name, hidden.includes(name));
+    }
+
+    if (Array.isArray(record['order'])) {
+        const order = loadSchemaOrder();
+        const additions = record['order'].filter((path): path is string => typeof path === 'string' && !order.includes(path));
+        if (additions.length > 0) saveSchemaOrder([...order, ...additions]);
+    }
+
+    let mappings = 0;
+    const mappingData = record['extensionMappings'];
+    if (typeof mappingData === 'object' && mappingData !== null) {
+        for (const [ext, parser] of Object.entries(mappingData as Record<string, unknown>)) {
+            if (typeof parser !== 'string' || !parser.startsWith('ksy:')) continue;
+            if (!overwrite && getParserForExtension(ext) !== null) continue;
+            saveExtensionMapping(ext, parser as ParserType);
+            mappings++;
+        }
+    }
+    return { ...result, mappings };
 }

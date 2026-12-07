@@ -223,7 +223,7 @@ export function parsePrimitiveType(typeName: string, defaultEndian?: Endian): Pr
         } else if (defaultEndian) {
             endian = defaultEndian;
         } else {
-            throw new Error(`Endian must be specified for type "${typeName}" (no default endian set)`);
+            throw new Error(`型 "${typeName}" のエンディアンが決まりません（meta に endian: le か be を書くか、${typeName}le / ${typeName}be のように指定してください）`);
         }
     }
 

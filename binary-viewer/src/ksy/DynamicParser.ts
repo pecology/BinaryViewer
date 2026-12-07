@@ -37,12 +37,101 @@ import {
  * パース結果
  */
 export interface ParseResult {
-    /** ルートのBinaryRange */
+    /** ルートのBinaryRange（失敗したときは、失敗した所までの結果） */
     root: BinaryRange;
     /** パースしたバイト数 */
     bytesRead: number;
     /** パース中のエラー（致命的でないもの） */
     warnings: string[];
+    /** パースが途中で失敗したときの内容（root には失敗した所までの結果が入る） */
+    error?: ParseFailure;
+}
+
+/** パースが途中で失敗したときの内容 */
+export interface ParseFailure {
+    /** 原因（日本語） */
+    message: string;
+    /** 失敗した項目の位置（外側からの項目名。例: ['header', 'items[3]', 'name']） */
+    path: string[];
+    /** 失敗した項目の開始オフセット */
+    offset: number;
+}
+
+/**
+ * パース中のエラー。失敗した項目の位置と、そこまでに読めた範囲（partial）を持って外側へ伝わる
+ * 各階層で、自分の名前を path の先頭に足し、partial を自分の範囲で包み直す
+ */
+class KsyParseError extends Error {
+    path: string[];
+    offset: number;
+    partial: BinaryRange;
+
+    constructor(message: string, path: string[], offset: number, partial: BinaryRange) {
+        super(message);
+        this.path = path;
+        this.offset = offset;
+        this.partial = partial;
+    }
+}
+
+/** 名前の「-」区切りで、連続する項目をまとめるノードか（パース結果の入れ子用） */
+const GROUP_SEPARATOR = '-';
+
+/**
+ * 同じ階層の項目のうち、名前の「-」の左が同じで連続しているものを、その名前のノードにまとめる
+ * 例: header-size, header-count, body → header（size, count）, body
+ * まとめた子の名前は「-」の左を取ったもの。子の名前にまだ「-」があれば、さらにまとめる（a-b-c → a › b › c）
+ */
+function groupRangesByName(ranges: BinaryRange[], buffer: ArrayBuffer): BinaryRange[] {
+    const result: BinaryRange[] = [];
+    let index = 0;
+    while (index < ranges.length) {
+        const range = ranges[index];
+        const separatorIndex = range.name.indexOf(GROUP_SEPARATOR);
+        // 先頭や末尾の「-」（「-x」「x-」）はまとめない
+        if (separatorIndex <= 0 || separatorIndex === range.name.length - 1) {
+            result.push(range);
+            index++;
+            continue;
+        }
+        const prefix = range.name.substring(0, separatorIndex);
+        const members: BinaryRange[] = [];
+        while (index < ranges.length && ranges[index].name.startsWith(prefix + GROUP_SEPARATOR)
+            && ranges[index].name.length > prefix.length + 1) {
+            const member = ranges[index];
+            member.name = member.name.substring(prefix.length + 1);
+            members.push(member);
+            index++;
+        }
+        const start = Math.min(...members.map(member => member.data.byteOffset));
+        const end = Math.max(...members.map(member => member.data.byteOffset + member.data.byteLength));
+        const group = new BinaryRange(new Uint8Array(buffer, start, end - start), prefix, null, groupRangesByName(members, buffer));
+        result.push(group);
+    }
+    return result;
+}
+
+/** 失敗した項目を表す、長さ 0 の範囲（構造ビューで赤く表示する） */
+function createErrorRange(buffer: ArrayBuffer, offset: number, name: string, message: string): BinaryRange {
+    const range = new BinaryRange(new Uint8Array(buffer, Math.min(offset, buffer.byteLength), 0), name, null);
+    range.error = message;
+    return range;
+}
+
+/** 範囲のリストが占める最後の位置（なければ start） */
+function getRangesEnd(ranges: BinaryRange[], start: number): number {
+    return ranges.reduce((end, range) => Math.max(end, range.data.byteOffset + range.data.byteLength), start);
+}
+
+/** 読もうとしているバイト数が残っているか確かめる（足りなければ分かりやすいメッセージで失敗させる） */
+function ensureAvailable(context: ParseContext, size: number): void {
+    if (!Number.isFinite(size) || size < 0) {
+        throw new Error(`サイズ ${size} は使えません（0 以上の整数にしてください）`);
+    }
+    const remaining = context.buffer.byteLength - context.offset;
+    if (size > remaining) {
+        throw new Error(`データが足りません（${size} バイト必要ですが、残りは ${Math.max(0, remaining)} バイトです）`);
+    }
 }
 
 /**
@@ -112,17 +201,17 @@ export function parseKsySchema(text: string): KsySchema {
 function convertToKsySchema(obj: YamlObject): KsySchema {
     const meta = obj['meta'] as YamlObject | undefined;
     if (!meta || typeof meta !== 'object') {
-        throw new Error('meta section is required');
+        throw new Error('meta: がありません（スキーマの先頭に meta: と id: を書いてください）');
     }
 
     const metaId = meta['id'];
     if (typeof metaId !== 'string') {
-        throw new Error('meta.id is required and must be a string');
+        throw new Error('meta の id がありません（meta: の下に id: 名前 を書いてください）');
     }
 
     const seq = obj['seq'];
     if (seq !== null && !Array.isArray(seq)) {
-        throw new Error('seq section is required and must be an array');
+        throw new Error('seq: は「- id: …」の並び（リスト）で書いてください');
     }
     const fields = seq ?? [];
 
@@ -158,7 +247,7 @@ function parseEndian(value: YamlValue): Endian | undefined {
 
 function convertToKsyField(obj: YamlValue): KsyField {
     if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
-        throw new Error('Field must be an object');
+        throw new Error('seq の各項目は「- id: 名前」の形で書いてください');
     }
 
     const fieldObj = obj as YamlObject;
@@ -166,10 +255,10 @@ function convertToKsyField(obj: YamlValue): KsyField {
     const type = fieldObj['type'];
 
     if (typeof id !== 'string') {
-        throw new Error('Field id is required');
+        throw new Error('id のない項目があります（各項目に id: を書いてください）');
     }
     if (typeof type !== 'string') {
-        throw new Error(`Field type is required for field "${id}"`);
+        throw new Error(`項目 "${id}" に type がありません`);
     }
 
     // 共通フィールド
@@ -237,7 +326,7 @@ function convertToKsyField(obj: YamlValue): KsyField {
         }
     } else if (isBytes) {
         if (typeof size !== 'number' && typeof size !== 'string') {
-            throw new Error(`Field "${id}": bytes type requires size`);
+            throw new Error(`項目 "${id}": bytes 型には size（バイト数）が必要です`);
         }
         if (hasRepeat) {
             result = {
@@ -279,7 +368,7 @@ function convertToKsyField(obj: YamlValue): KsyField {
 function convertToKsyType(obj: YamlObject): KsyType {
     const seq = obj['seq'];
     if (!Array.isArray(seq)) {
-        throw new Error('Type seq is required and must be an array');
+        throw new Error('types の各型には seq: （「- id: …」の並び）が必要です');
     }
 
     return {
@@ -309,28 +398,49 @@ export function parseBinary(data: ArrayBuffer, schema: KsySchema, schemaName?: s
     };
 
     const rootRanges: BinaryRange[] = [];
-    
-    for (const field of schema.seq) {
-        const fieldRanges = parseField(context, field);
-        for (const range of fieldRanges) {
-            rootRanges.push(range);
+    let error: ParseFailure | undefined;
+
+    try {
+        for (const field of schema.seq) {
+            const fieldRanges = parseField(context, field);
+            for (const range of fieldRanges) {
+                rootRanges.push(range);
+            }
         }
+    } catch (e) {
+        // 失敗した所までの結果を残し、失敗した項目を赤く出す
+        const parseError = toKsyParseError(e, context, '(不明な項目)');
+        rootRanges.push(parseError.partial);
+        error = { message: parseError.message, path: parseError.path, offset: parseError.offset };
     }
 
-    if (context.offset < data.byteLength) {
-        const remainingData = new Uint8Array(data, context.offset);
+    // 未解析データは、読めた所の後ろから（失敗したときも、失敗した項目より後ろ）
+    const parsedEnd = error ? getRangesEnd(rootRanges, 0) : context.offset;
+    if (parsedEnd < data.byteLength) {
+        const remainingData = new Uint8Array(data, parsedEnd);
         rootRanges.push(new BinaryRange(remainingData, '未解析データ', new BytesHexEncoding()));
     }
 
     // ルートノードは入力全体を包含する
     const rootData = new Uint8Array(data);
-    const root = new BinaryRange(rootData, schema.meta.id, null, rootRanges, schema.doc);
+    const root = new BinaryRange(rootData, schema.meta.id, null, groupRangesByName(rootRanges, data), schema.doc);
 
     return {
         root,
         bytesRead: context.offset,
         warnings: context.warnings,
+        error,
     };
+}
+
+/**
+ * 起きたエラーを KsyParseError にそろえる（既に KsyParseError ならそのまま）
+ * @param name 失敗した項目の名前（エラーがこの項目で起きたとき、path と赤い項目の名前に使う）
+ */
+function toKsyParseError(e: unknown, context: ParseContext, name: string, offset = context.offset): KsyParseError {
+    if (e instanceof KsyParseError) return e;
+    const message = e instanceof Error ? e.message : String(e);
+    return new KsyParseError(message, [name], offset, createErrorRange(context.buffer, offset, name, message));
 }
 
 /**
@@ -343,19 +453,35 @@ function parseField(context: ParseContext, field: KsyField & { if?: string }): B
 
     // 繰り返し処理（配列フィールド）
     if (isArrayField(field)) {
-        const repeatExpr = getRepeatExpr(field);
-        if (repeatExpr === undefined) {
-            throw new Error(`Field "${field.id}": repeat-expr is required for array field`);
+        const startOffset = context.offset;
+        let count: number;
+        try {
+            const repeatExpr = getRepeatExpr(field);
+            if (repeatExpr === undefined) {
+                throw new Error('繰り返し回数（repeat-expr）が書かれていません');
+            }
+            count = resolveExpr(context, repeatExpr, 'repeat-expr');
+        } catch (e) {
+            throw toKsyParseError(e, context, field.id, startOffset);
         }
-        const count = resolveExpr(context, repeatExpr);
         const ranges: BinaryRange[] = [];
         const arrayValues: unknown[] = [];
-        const startOffset = context.offset;
 
         for (let i = 0; i < count; i++) {
-            const [range, value] = parseSingleField(context, field, `${field.id}[${i}]`);
-            ranges.push(range);
-            arrayValues.push(value);
+            try {
+                const [range, value] = parseSingleField(context, field, `${field.id}[${i}]`);
+                ranges.push(range);
+                arrayValues.push(value);
+            } catch (e) {
+                // 読めた要素までを配列ノードにまとめて、外側へ伝える（path は要素名 items[3] から始まる）
+                const parseError = toKsyParseError(e, context, `${field.id}[${i}]`);
+                ranges.push(parseError.partial);
+                const end = getRangesEnd(ranges, startOffset);
+                const partialArray = new BinaryRange(new Uint8Array(context.buffer, startOffset, end - startOffset), field.id, null, ranges, field.doc);
+                partialArray.isArray = true;
+                parseError.partial = partialArray;
+                throw parseError;
+            }
         }
 
         context.values[field.id] = arrayValues;
@@ -369,7 +495,13 @@ function parseField(context: ParseContext, field: KsyField & { if?: string }): B
     }
 
     // 単一フィールド
-    const [range, value] = parseSingleField(context, field, field.id);
+    let range: BinaryRange;
+    let value: unknown;
+    try {
+        [range, value] = parseSingleField(context, field, field.id);
+    } catch (e) {
+        throw toKsyParseError(e, context, field.id);
+    }
     context.values[field.id] = value as number | string | Uint8Array;
     return field.consume === false ? [] : [range];
 }
@@ -390,6 +522,7 @@ function parseSingleField(
     // プリミティブ型チェック
     const primitiveInfo = parsePrimitiveType(typeName, context.defaultEndian);
     if (primitiveInfo) {
+        ensureAvailable(context, primitiveInfo.size);
         const value = readPrimitive(context.dataView, context.offset, primitiveInfo);
         if (shouldConsume) {
             context.offset += primitiveInfo.size;
@@ -416,7 +549,8 @@ function parseSingleField(
         const encoding = field.encoding ?? context.defaultEncoding;
 
         if (field.type === 'strz') {
-            const maxSize = field.size !== undefined ? resolveExpr(context, field.size) : undefined;
+            // strz の size は上限なので、データが足りなくても末尾までで止める（足りないことを失敗にしない）
+            const maxSize = field.size !== undefined ? resolveExpr(context, field.size, 'size') : undefined;
             const [value, bytesRead] = readStringZ(context.dataView, context.offset, maxSize, encoding);
             if (shouldConsume) {
                 context.offset += bytesRead;
@@ -429,9 +563,10 @@ function parseSingleField(
         } else {
             // str
             if (field.size === undefined) {
-                throw new Error(`Field "${displayName}": str type requires size`);
+                throw new Error('str 型には size（バイト数）が必要です');
             }
-            const size = resolveExpr(context, field.size);
+            const size = resolveExpr(context, field.size, 'size');
+            ensureAvailable(context, size);
             const value = readString(context.dataView, context.offset, size, encoding);
             if (shouldConsume) {
                 context.offset += size;
@@ -445,7 +580,8 @@ function parseSingleField(
     }
 
     if (isBytesField(field)) {
-        const size = resolveExpr(context, field.size);
+        const size = resolveExpr(context, field.size, 'size');
+        ensureAvailable(context, size);
         const value = new Uint8Array(context.buffer, startOffset, size);
         if (shouldConsume) {
             context.offset += size;
@@ -490,11 +626,13 @@ function parseSingleField(
             
             return result;
         } catch (e) {
-            throw new Error(`Failed to parse external schema "${externalName}": ${e instanceof Error ? e.message : String(e)}`);
+            // 外部スキーマの中で起きたパースの失敗は、場所と途中結果を持っているのでそのまま伝える
+            if (e instanceof KsyParseError) throw e;
+            throw new Error(`保存済みスキーマ "${externalName}" を読めません: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
-    throw new Error(`Unknown type: ${typeName}`);
+    throw new Error(`型 "${typeName}" が見つかりません（基本型・このスキーマの types・保存済みスキーマのどれにもありません）`);
 }
 
 function parseUserType(
@@ -512,16 +650,28 @@ function parseUserType(
     const subRanges: BinaryRange[] = [];
 
     for (const field of userType.seq) {
-        const fieldRanges = parseField(context, field);
-        for (const r of fieldRanges) {
-            subRanges.push(r);
+        try {
+            const fieldRanges = parseField(context, field);
+            for (const r of fieldRanges) {
+                subRanges.push(r);
+            }
+        } catch (e) {
+            // 読めた所までをこの型のノードにまとめ、自分の名前を path の先頭に足して外側へ伝える
+            const parseError = toKsyParseError(e, context, field.id);
+            subRanges.push(parseError.partial);
+            const end = getRangesEnd(subRanges, startOffset);
+            const partial = new BinaryRange(new Uint8Array(context.buffer, startOffset, end - startOffset), displayName, null, groupRangesByName(subRanges, context.buffer), userType.doc);
+            parseError.partial = partial;
+            parseError.path.unshift(displayName);
+            context.values = savedValues;
+            throw parseError;
         }
         result[field.id] = context.values[field.id];
     }
 
     const length = context.offset - startOffset;
     const data = new Uint8Array(context.buffer, startOffset, length);
-    const range = new BinaryRange(data, displayName, null, subRanges, userType.doc);
+    const range = new BinaryRange(data, displayName, null, groupRangesByName(subRanges, context.buffer), userType.doc);
     
     // スコープを復元
     context.values = savedValues;
@@ -532,7 +682,7 @@ function parseUserType(
 /**
  * 式を評価（フィールド参照または数値リテラル）
  */
-function resolveExpr(context: ParseContext, expr: number | string): number {
+function resolveExpr(context: ParseContext, expr: number | string, label = '式'): number {
     if (typeof expr === 'number') {
         return expr;
     }
@@ -543,7 +693,10 @@ function resolveExpr(context: ParseContext, expr: number | string): number {
         return value;
     }
 
-    throw new Error(`Cannot resolve expression "${expr}": not a number`);
+    if (value === undefined) {
+        throw new Error(`${label} に書いた "${expr}" が見つかりません。数値か、この項目より前（同じ階層）にある数値の項目名を書いてください`);
+    }
+    throw new Error(`${label} に書いた "${expr}" は数値ではありません（${Array.isArray(value) ? '配列' : typeof value === 'string' ? '文字列' : 'バイト列や構造'}です）`);
 }
 
 /**
@@ -555,7 +708,8 @@ function evaluateCondition(context: ParseContext, expr: string): boolean {
     // KSYの論理演算子をJSの演算子に変換
     let jsExpr = expr
         .replace(/\band\b/g, '&&')
-        .replace(/\bor\b/g, '||');
+        .replace(/\bor\b/g, '||')
+        .replace(/\bnot\b/g, '!');
 
     // `if` や `in` などの予約語、またはハイフンを含むフィールド名は
     // そのまま JavaScript の識別子にできないため、安全なエイリアスに置換する。

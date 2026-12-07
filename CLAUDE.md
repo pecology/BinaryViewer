@@ -8,6 +8,7 @@
 - `.github/workflows/deploy.yml` — `main` への push で型チェック＋ビルドし GitHub Pages に公開
 - `TODO.txt` — 未着手の改善案リスト
 - `binary-viewer/docs/ksy-implementation-spec.md` — KSYパーサーの仕様と設計判断。KSY関連を変更する前に読むこと
+- `docs/schema-spec.md` — 利用者向けのパーサー定義仕様書（AI にスキーマを書かせるときに渡す想定）。`docs/manual.md` は画面の説明書
 - `binary-viewer/public/samples/*.ksy` — サンプルスキーマ
 
 ## コマンド
@@ -24,10 +25,11 @@ npm run build    # tsc による型チェック + vite build（dist/index.html �
 
 - `src/BinaryRange.ts` — 中心となるデータモデル。バイト範囲（`Uint8Array` のサブビュー）・名前・解釈型・子範囲を持つツリー。全パーサーはこれを返す
 - `src/BinaryInterpretType.ts` — バイト列の解釈・表示方法（整数、文字列など）
-- `src/parserRegistry.ts` — 組み込みパーサー（ZIP / Text）の登録。新しい組み込みパーサーは `BinaryParser` を実装してここに追加する
+- 組み込みパーサーは無い（パーサーはすべてユーザーが保存した KSY スキーマ。パーサー選択の「なし」は Hex だけ表示する）
 - `src/ksy/` — KSY（Kaitai Struct 風）エンジン
   - `YamlParser.ts` 簡易YAMLパーサー / `KsySchema.ts` 型定義 / `DynamicParser.ts` スキーマ→`BinaryRange` ツリー変換（repeat, if 条件, 式評価, ユーザー定義型）/ `CsvSchema.ts` CSV⇔YAML 変換 / `primitives.ts` 基本型
-- `src/ksyStorage.ts`, `src/extensionMapping.ts` — ユーザー定義スキーマと拡張子紐付けを localStorage に保存
+- `src/storageKeys.ts` — localStorage のキー名（すべて `binary-viewer:` を付ける）と、古いキーからの移行。新しいキーは `storageKey()` で作る
+- `src/ksyStorage.ts`, `src/extensionMapping.ts` — ユーザー定義スキーマと拡張子紐付けを localStorage に保存。エクスポートファイル（version 2）は設定も含む
 - `src/columnResizer.ts` — 各列の幅をドラッグで変更する（`data-column` 属性のパネルが対象。幅は localStorage に保存）
 - `src/schemaTree.ts` — スキーマ名を「-」で区切った階層ツリー（パーサー選択とパーサー管理の一覧で使う）
 - `src/tooltip.ts` — 独自ツールチップ（標準の title より早く出す。構造ツリーと Hex テーブルの説明表示に使う）
@@ -60,4 +62,5 @@ npm run build    # tsc による型チェック + vite build（dist/index.html �
 - インデントは4スペース
 - ファイル名・ログ等の外部由来文字列を HTML に埋め込むときは `escapeHtml` を通す
 - 外部ライブラリは追加しない（単一HTML・依存ゼロの方針）
-- KSY の機能を追加・変更したら `README.md` の KSY 説明と `docs/ksy-implementation-spec.md` も更新する
+- KSY の機能を追加・変更したら `README.md` の KSY 説明と `docs/ksy-implementation-spec.md`、`docs/schema-spec.md` も更新する
+- バージョンは `binary-viewer/package.json` の `version`（SemVer。リリース時に手で上げる）。コミットのハッシュと日付は `vite.config.ts` がビルド時に埋め込む

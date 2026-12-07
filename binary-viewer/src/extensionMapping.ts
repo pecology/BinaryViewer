@@ -1,14 +1,18 @@
+import { storageKey } from './storageKeys.ts';
 // 拡張子とパーサーのマッピングを管理
 // localStorage key format: 'ext-parser:{extension}' -> parser value
 
-const STORAGE_PREFIX = 'ext-parser:';
+const STORAGE_PREFIX = storageKey('ext-parser:');
 
-export type ParserType = 'zip' | 'text' | `ksy:${string}`;
+/** パーサーなし（Hex だけ表示） */
+export const NO_PARSER = '';
+
+export type ParserType = typeof NO_PARSER | `ksy:${string}`;
 
 /**
  * 拡張子とパーサーの紐づけを保存
  * @param extension 拡張子（例: '.png', '.zip'）
- * @param parser パーサー種別（例: 'zip', 'text', 'ksy:png'）
+ * @param parser パーサー種別（例: 'ksy:png'）
  */
 export function saveExtensionMapping(extension: string, parser: ParserType): void {
   const normalizedExt = normalizeExtension(extension);

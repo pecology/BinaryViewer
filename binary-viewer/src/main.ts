@@ -1,9 +1,10 @@
 import './style.css'
-import { parseKsySchema, parseBinary } from './ksy/DynamicParser.ts'
-import { convertSchemaTextToCsv, convertSchemaTextToYaml } from './ksy/CsvSchema.ts'
-import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportAllKsy, importKsy, renameKsy, isKsyPart, setKsyPart, loadSchemaOrder, saveSchemaOrder } from './ksyStorage.ts'
-import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, type ParserType } from './extensionMapping.ts'
-import { getBuiltinParsers, getBuiltinParser } from './parserRegistry.ts'
+// localStorage の古いキーを新しいキーへ移すため、ほかのモジュールより先に読み込む
+import { storageKey } from './storageKeys.ts'
+import { parseKsySchema, parseBinary, type ParseFailure } from './ksy/DynamicParser.ts'
+import { convertSchemaTextToCsv, convertSchemaTextToYaml, extractNonGuiSchemaYaml } from './ksy/CsvSchema.ts'
+import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportSchemaBundle, importSchemaBundle, getBundleSchemas, renameKsy, isKsyPart, setKsyPart, loadSchemaOrder, saveSchemaOrder } from './ksyStorage.ts'
+import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, NO_PARSER, type ParserType } from './extensionMapping.ts'
 import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
 import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, splitSchemaName, moveSchemaTreeNode, type SchemaTreeNode } from './schemaTree.ts'
 import { attachTooltip } from './tooltip.ts'
@@ -29,12 +30,14 @@ let dumpLogVirtualSpacer: HTMLDivElement | null = null;
 let dumpLogVirtualRows: HTMLDivElement | null = null;
 // 現在のパース結果（イベントリスナーから参照）
 let currentParseResult: BinaryRange | null = null;
+/** パーサー選択の「なし」の表示名（構造は作らず Hex だけ見る） */
+const NO_PARSER_LABEL = '（なし: Hex のみ）';
 // 1ページ当たりの表示バイト数（16の倍数推奨）
 let bytesPerPage = 1024;
 // ハイライトで色を付ける段数（選んだ項目を含めて内側から数える）
 const HIGHLIGHT_LEVELS = 4;
 // Hex テーブルの1行あたりのバイト数（ページのバイト数を割り切れる2のべき乗だけ選べる。localStorage に保存）
-const HEX_BYTES_PER_ROW_STORAGE_KEY = 'display:hex-bytes-per-row';
+const HEX_BYTES_PER_ROW_STORAGE_KEY = storageKey('display:hex-bytes-per-row');
 const HEX_BYTES_PER_ROW_CHOICES = [4, 8, 16, 32];
 let hexBytesPerRow = loadHexBytesPerRow();
 
@@ -49,7 +52,7 @@ function loadHexBytesPerRow(): number {
 let structureSearchMatches: HTMLDetailsElement[] = [];
 let activeStructureSearchIndex = -1;
 // 構造ツリーでの整数・バイト列の表示基数（localStorage に保存）
-const VALUE_RADIX_STORAGE_KEY = 'display:value-radix';
+const VALUE_RADIX_STORAGE_KEY = storageKey('display:value-radix');
 let valueRadix: DisplayRadix = loadValueRadix();
 
 function loadValueRadix(): DisplayRadix {
@@ -62,7 +65,7 @@ function loadValueRadix(): DisplayRadix {
 }
 
 // 構造ツリーでの文字列の表示に使う文字コード（空なら各スキーマの encoding どおり。localStorage に保存）
-const STRING_ENCODING_STORAGE_KEY = 'display:string-encoding';
+const STRING_ENCODING_STORAGE_KEY = storageKey('display:string-encoding');
 let stringEncoding = (() => {
     try {
         return localStorage.getItem(STRING_ENCODING_STORAGE_KEY) ?? '';
@@ -88,6 +91,8 @@ interface DumpLogRecord {
     data?: Uint8Array | null;
     result?: BinaryRange;
     error?: string;
+    /** パースが途中で失敗したときの内容（result には失敗した所までの結果が入る） */
+    failure?: ParseFailure;
 }
 
 const defaultDumpLogSplitPattern = String.raw`\[\d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{2}:\d{2}(?:\.\d{1,3})?\]`;
@@ -117,14 +122,40 @@ function updateStructureSearch(): void {
     const details = [...document.querySelectorAll<HTMLDetailsElement>('.details-wrapper details')];
 
     details.forEach(item => item.classList.remove('search-selected'));
+    const byValue = document.querySelector<HTMLSelectElement>('#structure-search-mode')?.value === 'value';
     structureSearchMatches = query
-        ? details.filter(item => decodeURIComponent(item.dataset.name ?? '').toLocaleLowerCase().includes(query))
+        ? details.filter(item => byValue
+            ? getSearchableValues(item).some(text => text.includes(query))
+            : decodeURIComponent(item.dataset.name ?? '').toLocaleLowerCase().includes(query))
         : [];
     activeStructureSearchIndex = -1;
 
     if (structureSearchMatches.length > 0) {
         selectStructureSearchResult(0);
     }
+}
+
+/**
+ * 値で検索するときに比べる文字列（小文字）。表示中の形式に加えて 10進・16進の両方で比べるので、
+ * 16進表示のまま「255」でも、10進表示のまま「0xff」でも見つかる。値を持たない項目（構造・配列）は空
+ */
+function getSearchableValues(details: HTMLElement): string[] {
+    const range = findRangeOfDetails(details);
+    const type = range?.binaryInterpretType;
+    if (!range || !type) return [];
+    const options = getInterpretOptions();
+    const texts = new Set<string>();
+    for (const radix of [options.radix, 10, 16] as const) {
+        try {
+            const text = type.interpret(range.data, { ...options, radix }).toLocaleLowerCase();
+            texts.add(text);
+            // 文字列は「"」で囲んで表示しているので、囲みなしでも比べる
+            if (text.startsWith('"') && text.endsWith('"')) texts.add(text.slice(1, -1));
+        } catch {
+            // 表示できない値は検索の対象外
+        }
+    }
+    return [...texts];
 }
 
 function chunk<T>(source: Iterable<T>, chunkSize: number): T[][] {
@@ -146,7 +177,7 @@ function chunk<T>(source: Iterable<T>, chunkSize: number): T[][] {
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <div class="three-column-layout">
     <div class="panel input-panel" data-column="input">
-      <h3>入力</h3>
+      <h3>入力 <span id="app-version" class="app-version"></span></h3>
       <div class="input-mode" role="radiogroup" aria-label="入力方法">
           <label><input type="radio" name="input-mode" value="file" checked> ファイル</label>
           <label><input type="radio" name="input-mode" value="text"> テキスト</label>
@@ -178,12 +209,15 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
               <div id="parser-picker-list" class="parser-picker-list" role="listbox" tabindex="-1" aria-labelledby="parser-picker-label" hidden></div>
           </div>
           <button id="ksy-manage-btn" title="パーサー管理">📝 パーサー管理</button>
-          <button id="link-ext-btn" title="この拡張子に紐づける">🔗 拡張子に紐づけ</button>
-          <div id="ext-mapping-info" class="ext-mapping-info"></div>
-          <details class="ext-mapping-list">
-              <summary>拡張子マッピング一覧</summary>
-              <div id="ext-mapping-list-content"></div>
-          </details>
+          <!-- 拡張子の紐づけはファイル入力のときだけ使うので、テキスト入力では隠す -->
+          <div id="ext-mapping-section" class="ext-mapping-section">
+              <button id="link-ext-btn" title="この拡張子に紐づける">🔗 拡張子に紐づけ</button>
+              <div id="ext-mapping-info" class="ext-mapping-info"></div>
+              <details class="ext-mapping-list">
+                  <summary>拡張子マッピング一覧</summary>
+                  <div id="ext-mapping-list-content"></div>
+              </details>
+          </div>
       </div>
       <div id="error-message" class="error-message"></div>
     </div>
@@ -204,7 +238,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       </div>
     </div>
     <div class="panel structure-panel" data-column="structure">
-            <h3>構造 <span class="structure-controls"><input id="structure-search-input" type="search" placeholder="構造を検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="highlight-color-btn" type="button" title="ハイライトの色を設定" aria-haspopup="dialog" aria-expanded="false">🎨 色</button><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
+            <h3>構造 <span class="structure-controls"><select id="structure-search-mode" title="項目名で探すか、値で探すか" aria-label="検索の対象"><option value="name">名前</option><option value="value">値</option></select><input id="structure-search-input" type="search" placeholder="名前で検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="highlight-color-btn" type="button" title="ハイライトの色を設定" aria-haspopup="dialog" aria-expanded="false">🎨 色</button><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
       <div class="details-wrapper"></div>
     </div>
   </div>
@@ -227,7 +261,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
           <div class="ksy-edit-panel">
             <div class="ksy-edit-header">
               <input type="text" id="ksy-save-name" placeholder="スキーマ名" />
-              <label class="ksy-part-toggle" title="他のスキーマから型として使う部品にする（パーサー選択に出さない）"><input type="checkbox" id="ksy-part-checkbox"> 部品</label>
+              <label class="ksy-part-toggle" title="パーサー選択の一覧に出さない（他のスキーマから type で使うだけのスキーマ向け。型としては使える）"><input type="checkbox" id="ksy-part-checkbox"> 選択肢に出さない</label>
               <div class="ksy-edit-buttons">
                 <button id="ksy-save-btn" title="保存">💾 保存</button>
                 <button id="ksy-delete-btn" title="削除">🗑️ 削除</button>
@@ -278,13 +312,13 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
 /**
  * パーサー選択ドロップダウンの内容を再構築する関数
  * 
- * 組み込みパーサーとlocalStorageに保存されたKSYスキーマを
- * optgroup付きで一覧表示する。
+ * 「なし（Hex のみ）」と、localStorage に保存したスキーマ（「選択肢に出さない」ものを除く）を、
+ * 表示順のフラットな option にする（見た目の一覧は renderParserPickerList が描く）。
  * 
- * @param selectedValue - 選択状態にしたいパーサーの値（例: "zip", "ksy:myschema"）
+ * @param selectedValue - 選択状態にしたいパーサーの値（例: "ksy:myschema"）
  *                        指定した場合: そのパーサーを選択状態にする
  *                        省略した場合: 現在選択中のパーサーを維持する
- *                        （ただし、該当するoptionが存在しない場合は先頭が選択される）
+ *                        （ただし、該当するoptionが存在しない場合は先頭のスキーマ、スキーマがなければ「なし」になる）
  * 
  * @example
  * // KSYスキーマを保存した後に呼び出し（新しいスキーマを選択状態に）
@@ -296,18 +330,21 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
  */
 function updateParserSelect(selectedValue?: string): void {
     const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
-    const currentValue = selectedValue ?? select.value;
+    // 起動直後（まだ option がない）は「今の選択」がないので、先頭のスキーマを選ぶ
+    const currentValue = selectedValue ?? (select.options.length > 0 ? select.value : undefined);
 
-    // 組み込みパーサーと、パーサー選択に出すスキーマ（「部品」は除く）を表示順に並べる
-    const options = getBuiltinParsers().map(parser => new Option(parser.name, parser.id));
+    // 「なし」と、パーサー選択に出すスキーマ（「選択肢に出さない」ものは除く）を表示順に並べる
+    const options = [new Option(NO_PARSER_LABEL, NO_PARSER)];
     walkSchemaTree(buildOrderedSchemaTree(listKsyNames().filter(name => !isKsyPart(name))), node => {
         if (node.name !== undefined) options.push(new Option(node.name, `ksy:${node.name}`));
     });
     select.replaceChildren(...options);
 
-    // 値を復元（存在する場合。なければ先頭）
-    if (currentValue && options.some(option => option.value === currentValue)) {
+    // 値を復元（存在する場合。なければ先頭のスキーマ）
+    if (currentValue !== undefined && options.some(option => option.value === currentValue)) {
         select.value = currentValue;
+    } else {
+        select.value = options[1]?.value ?? NO_PARSER;
     }
     syncParserOptionLabels();
 }
@@ -315,7 +352,7 @@ function updateParserSelect(selectedValue?: string): void {
 // ==========================================
 // スキーマの階層ツリーの表示順と開閉状態（パーサー管理とパーサー選択で共通。localStorage に保存）
 // ==========================================
-const SCHEMA_COLLAPSED_STORAGE_KEY = 'layout:schema-collapsed';
+const SCHEMA_COLLAPSED_STORAGE_KEY = storageKey('layout:schema-collapsed');
 const collapsedSchemaPaths = new Set<string>(loadCollapsedSchemaPaths());
 
 function loadCollapsedSchemaPaths(): string[] {
@@ -401,17 +438,10 @@ function getParserPickerRows(): HTMLDivElement[] {
     return [...parserPickerList.querySelectorAll<HTMLDivElement>('.parser-picker-row')];
 }
 
-/** 一覧（組み込みパーサーと、KSYスキーマの開閉できる階層ツリー）を描く */
+/** 一覧（「なし」と、スキーマの開閉できる階層ツリー）を描く */
 function renderParserPickerList(): void {
     const select = document.querySelector<HTMLSelectElement>('#parser-select')!;
     const elements: HTMLDivElement[] = [];
-    const addHeading = (text: string) => {
-        const heading = document.createElement('div');
-        heading.className = 'parser-picker-heading';
-        heading.setAttribute('role', 'presentation');
-        heading.textContent = text;
-        elements.push(heading);
-    };
     const addRow = (label: string, depth: number, value?: string, node?: SchemaTreeNode) => {
         const row = document.createElement('div');
         row.className = 'parser-picker-row';
@@ -445,16 +475,11 @@ function renderParserPickerList(): void {
         elements.push(row);
     };
 
-    addHeading('組み込みパーサー');
-    for (const parser of getBuiltinParsers()) {
-        addRow(parser.name, 0, parser.id);
-    }
+    // スキーマがトップレベル。「なし」は一番下に置く
     const tree = buildOrderedSchemaTree(listKsyNames().filter(name => !isKsyPart(name)));
-    if (tree.length > 0) {
-        addHeading('KSYスキーマ');
-        walkVisibleSchemaTree(tree, (node, depth) =>
-            addRow(node.label, depth, node.name !== undefined ? `ksy:${node.name}` : undefined, node));
-    }
+    walkVisibleSchemaTree(tree, (node, depth) =>
+        addRow(node.label, depth, node.name !== undefined ? `ksy:${node.name}` : undefined, node));
+    addRow(NO_PARSER_LABEL, 0, NO_PARSER);
     parserPickerList.replaceChildren(...elements);
     parserPickerActiveIndex = Math.min(parserPickerActiveIndex, getParserPickerRows().length - 1);
     updateParserPickerActive(false);
@@ -612,7 +637,7 @@ updateParserSelect();
 const ksyModal = document.querySelector<HTMLDivElement>('#ksy-modal')!;
 
 // パーサー管理の「保存済みスキーマ」列の幅をドラッグで変更する（幅は localStorage に保存、ダブルクリックで既定に戻す）
-const KSY_LIST_WIDTH_STORAGE_KEY = 'layout:ksy-list-width';
+const KSY_LIST_WIDTH_STORAGE_KEY = storageKey('layout:ksy-list-width');
 const KSY_LIST_MIN_WIDTH = 120;
 /** 右側のエディタ欄に最低限残す幅（px） */
 const KSY_EDITOR_MIN_WIDTH = 320;
@@ -729,7 +754,8 @@ function updateKsySchemaList(focusPath?: string): void {
             if (isKsyPart(node.name)) {
                 const badge = document.createElement('span');
                 badge.className = 'ksy-part-badge';
-                badge.textContent = '部品';
+                badge.textContent = '非表示';
+                badge.title = 'パーサー選択の一覧に出さない（型としては使える）';
                 row.append(' ', badge);
             }
             row.title = `${node.name}（ダブルクリックまたは F2 で名前を変更、Alt+↑↓ で並べ替え）`;
@@ -1016,7 +1042,7 @@ function renameSchema(oldName: string, newName: string): boolean {
     return true;
 }
 
-// 「部品」チェック: 保存済みのスキーマならすぐ反映する（未保存なら保存したときに反映）
+// 「選択肢に出さない」チェック: 保存済みのスキーマならすぐ反映する（未保存なら保存したときに反映）
 document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.addEventListener('change', (e) => {
     const name = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
     if (!name || !hasKsy(name)) return;
@@ -1095,6 +1121,13 @@ document.querySelector<HTMLSelectElement>('#parser-select')!.addEventListener('c
 
 const structureSearchInput = document.querySelector<HTMLInputElement>('#structure-search-input')!;
 structureSearchInput.addEventListener('input', updateStructureSearch);
+// 検索の対象（名前 / 値）を切り替えたら、入力中の文字で探し直す
+const structureSearchModeSelect = document.querySelector<HTMLSelectElement>('#structure-search-mode')!;
+structureSearchModeSelect.addEventListener('change', () => {
+    structureSearchInput.placeholder = structureSearchModeSelect.value === 'value' ? '値で検索（例: 255, 0xff, PNG）' : '名前で検索';
+    updateStructureSearch();
+    structureSearchInput.focus();
+});
 structureSearchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && structureSearchMatches.length > 0) {
         e.preventDefault();
@@ -1109,8 +1142,9 @@ structureSearchInput.addEventListener('keydown', (e) => {
 // ハイライトの色（4段階。localStorage に保存）
 // 段階1が選んだ項目から一番遠い外側、段階4が選んだ項目そのもの
 // ==========================================
-const HIGHLIGHT_COLOR_STORAGE_KEY = 'display:highlight-colors';
-const DEFAULT_HIGHLIGHT_COLORS = ['#ffebee', '#ffcdd2', '#ef9a9a', '#df8a8a'];
+const HIGHLIGHT_COLOR_STORAGE_KEY = storageKey('display:highlight-colors');
+// 段階4（選択中）は段階3と見分けやすいよう、はっきり濃い色にする
+const DEFAULT_HIGHLIGHT_COLORS = ['#ffebee', '#ffcdd2', '#ef9a9a', '#ef5350'];
 const HIGHLIGHT_LEVEL_LABELS = ['1（外側）', '2', '3', '4（選択中）'];
 
 function loadHighlightColors(): string[] {
@@ -1223,7 +1257,7 @@ document.addEventListener('mousedown', (event) => {
 });
 
 // 構造ツリーで説明（doc）を項目名の下に表示するか。CSS のクラスで切り替えるだけなので描き直しは不要
-const SHOW_DOC_STORAGE_KEY = 'display:show-doc';
+const SHOW_DOC_STORAGE_KEY = storageKey('display:show-doc');
 const structureWrapper = document.querySelector<HTMLDivElement>('.details-wrapper')!;
 const showDocCheckbox = document.querySelector<HTMLInputElement>('#show-doc-checkbox')!;
 showDocCheckbox.checked = (() => {
@@ -1371,7 +1405,7 @@ dumpLogModeInput.addEventListener('change', async () => {
 // 選んでいない方の入力は受け付けない。切り替えると、切り替え先の入力内容で表示し直す
 // ==========================================
 type InputMode = 'file' | 'text';
-const INPUT_MODE_STORAGE_KEY = 'input:mode';
+const INPUT_MODE_STORAGE_KEY = storageKey('input:mode');
 let inputMode: InputMode = 'file';
 // ファイル入力で最後に読み込んだファイル（テキスト入力から戻ったときに表示し直すため）
 let lastInputFile: File | null = null;
@@ -1403,6 +1437,7 @@ async function setInputMode(mode: InputMode, reload: boolean): Promise<void> {
     inputModeRadios.forEach(radio => radio.checked = radio.value === mode);
     dropZone.hidden = mode !== 'file';
     textInputSection.hidden = mode !== 'text';
+    document.querySelector<HTMLDivElement>('#ext-mapping-section')!.hidden = mode !== 'file';
     try {
         localStorage.setItem(INPUT_MODE_STORAGE_KEY, mode);
     } catch {
@@ -1812,8 +1847,9 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
             if (editingName) result.root.name = editingName;
             currentParseResult = result.root;
             displayParseResult(result.root);
+            if (result.error) showParseFailure(result.error);
         } catch (e) {
-            showError(`パースエラー: ${e instanceof Error ? e.message : String(e)}`);
+            showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
         }
     } else {
         alert('ファイルを読み込んでください');
@@ -1822,15 +1858,16 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
 
 // KSY全エクスポート
 document.querySelector<HTMLButtonElement>('#ksy-export-all-btn')!.addEventListener('click', () => {
-    const data = exportAllKsy();
-    const names = Object.keys(data);
+    // スキーマの中身に加えて、「選択肢に出さない」の設定・表示順・拡張子の紐づけも入れる
+    const bundle = exportSchemaBundle();
+    const names = Object.keys(bundle.schemas);
     
     if (names.length === 0) {
-        alert('エクスポートするKSYスキーマがありません');
+        alert('エクスポートするスキーマがありません');
         return;
     }
     
-    const json = JSON.stringify(data, null, 2);
+    const json = JSON.stringify(bundle, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1841,7 +1878,7 @@ document.querySelector<HTMLButtonElement>('#ksy-export-all-btn')!.addEventListen
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     
-    alert(`${names.length} 件のKSYスキーマをエクスポートしました`);
+    alert(`${names.length} 件のスキーマを、設定（選択肢に出さない・並び順・拡張子の紐づけ）と一緒にエクスポートしました`);
 });
 
 // KSYインポートボタン
@@ -1856,14 +1893,10 @@ document.querySelector<HTMLInputElement>('#ksy-import-file')!.addEventListener('
     
     try {
         const text = await input.files[0].text();
-        const data = JSON.parse(text);
-        
-        if (typeof data !== 'object' || data === null) {
-            throw new Error('無効なJSONフォーマット');
-        }
+        const data: unknown = JSON.parse(text);
         
         const existingNames = listKsyNames();
-        const newNames = Object.keys(data);
+        const newNames = Object.keys(getBundleSchemas(data));
         const conflicts = newNames.filter(name => existingNames.includes(name));
         
         let overwrite = false;
@@ -1873,12 +1906,16 @@ document.querySelector<HTMLInputElement>('#ksy-import-file')!.addEventListener('
             );
         }
         
-        const { imported, errors } = importKsy(data, overwrite);
+        const { imported, errors, mappings } = importSchemaBundle(data, overwrite);
         updateParserSelect();
+        renderParserPickerList();
         updateKsySchemaList();
-        
+        updateExtMappingList();
+        updateExtMappingInfo();
+
         if (imported.length > 0) {
-            let message = `${imported.length} 件のKSYスキーマをインポートしました:\n${imported.join(', ')}`;
+            let message = `${imported.length} 件のスキーマをインポートしました:\n${imported.join(', ')}`;
+            if (mappings > 0) message += `\n拡張子の紐づけ: ${mappings} 件`;
             if (errors.length > 0) {
                 message += `\n\nエラー:\n${errors.join('\n')}`;
             }
@@ -1903,6 +1940,29 @@ function showError(message: string): void {
         errorDiv.textContent = message;
         errorDiv.style.display = 'block';
     }
+}
+
+/** パースの失敗を、項目の位置と原因が分かる文にする */
+function formatParseFailure(failure: ParseFailure): string {
+    return [
+        'パースに失敗しました',
+        `項目: ${failure.path.join(' › ')}（オフセット 0x${failure.offset.toString(16).toUpperCase()}）`,
+        `原因: ${failure.message}`,
+    ].join('\n');
+}
+
+/**
+ * パースの失敗を表示する（構造ツリーには失敗した所までの結果が出ている前提）
+ * 失敗した項目（赤い項目）まで構造ツリーを開いてスクロールする
+ */
+function showParseFailure(failure: ParseFailure, prefix = ''): void {
+    showError(`${prefix}${formatParseFailure(failure)}\n失敗した所までの結果を構造に表示しています（赤い項目が失敗した所）`);
+    const errorDetails = document.querySelector<HTMLDetailsElement>('.details-wrapper details.structure-error');
+    if (!errorDetails) return;
+    for (let element: HTMLElement | null = errorDetails; element; element = element.parentElement) {
+        if (element instanceof HTMLDetailsElement) element.open = true;
+    }
+    errorDetails.querySelector<HTMLElement>(':scope > summary')?.scrollIntoView({ block: 'center' });
 }
 
 // エラーメッセージをクリアする関数
@@ -1941,18 +2001,25 @@ async function parseAndDisplay(): Promise<void> {
     const parserType = getCurrentParserValue();
     
     try {
-        const parseResult = parseData(editableData, parserType);
-        currentParseResult = parseResult;
-        displayParseResult(parseResult);
+        const { root, error } = parseData(editableData, parserType);
+        currentParseResult = root;
+        displayParseResult(root);
+        if (error) showParseFailure(error);
     } catch (e) {
-        showError(`パースエラー: ${e instanceof Error ? e.message : String(e)}`);
+        showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
     }
 }
 
-function parseData(data: Uint8Array, parserType: ParserType): BinaryRange {
-    const builtinParser = getBuiltinParser(parserType);
-    if (builtinParser) {
-        return builtinParser.parse(data);
+/** パースの結果（error があるときは、root は失敗した所までの結果） */
+interface ParsedData {
+    root: BinaryRange;
+    error?: ParseFailure;
+}
+
+function parseData(data: Uint8Array, parserType: ParserType): ParsedData {
+    if (parserType === NO_PARSER) {
+        // パーサーなし: データ全体を1項目として、Hex だけ見られるようにする
+        return { root: new BinaryRange(data, 'データ（パーサーなし）', null) };
     }
 
     if (parserType.startsWith('ksy:')) {
@@ -1969,7 +2036,7 @@ function parseData(data: Uint8Array, parserType: ParserType): BinaryRange {
         }
         // パーサーの id は保存名にそろえる（構造ツリーの一番上に保存名を出す）
         result.root.name = ksyName;
-        return result.root;
+        return { root: result.root, error: result.error };
     }
 
     throw new Error('不明なパーサータイプ');
@@ -2082,9 +2149,12 @@ function ensureDumpLogRecordParsed(record: DumpLogRecord): void {
     if (!record.data) return;
 
     try {
-        record.result = parseData(record.data, getCurrentParserValue());
+        const { root, error } = parseData(record.data, getCurrentParserValue());
+        record.result = root;
+        record.failure = error;
+        if (error) record.error = formatParseFailure(error);
     } catch (error) {
-        record.error = error instanceof Error ? error.message : String(error);
+        record.error = `スキーマを読めません: ${error instanceof Error ? error.message : String(error)}`;
     }
 }
 
@@ -2205,6 +2275,7 @@ function selectDumpLogRecord(index: number): void {
         currentParseResult = record.result;
         clearError();
         displayParseResult(record.result);
+        if (record.failure) showParseFailure(record.failure, `レコード (行 ${record.lineNumber}): `);
     } else {
         clearDisplayedParseResult();
         showError(`レコード (行 ${record.lineNumber}): ${record.error ?? '解析できません'}`);
@@ -2254,11 +2325,15 @@ async function reparseAfterEdit(): Promise<void> {
         if (!record) return;
         record.data = new Uint8Array(editableData);
         record.error = undefined;
+        record.failure = undefined;
         try {
-            record.result = parseData(record.data, getCurrentParserValue());
+            const { root, error } = parseData(record.data, getCurrentParserValue());
+            record.result = root;
+            record.failure = error;
+            if (error) record.error = formatParseFailure(error);
         } catch (error) {
             record.result = undefined;
-            record.error = error instanceof Error ? error.message : String(error);
+            record.error = `スキーマを読めません: ${error instanceof Error ? error.message : String(error)}`;
         }
         dumpLogFilteredIndicesCache = null;
         renderDumpLogRecords();
@@ -2266,6 +2341,7 @@ async function reparseAfterEdit(): Promise<void> {
         if (record.result) {
             currentParseResult = record.result;
             displayParseResult(record.result);
+            if (record.failure) showParseFailure(record.failure, `レコード (行 ${record.lineNumber}): `);
         } else {
             clearDisplayedParseResult();
             showError(`レコード (行 ${record.lineNumber}): ${record.error}`);
@@ -2413,24 +2489,24 @@ function selectRangeInViews(offset: number, length: number): void {
         );
 }
 
-/** 構造ツリーの details 要素に対応する BinaryRange を探す（範囲と名前が一致する一番内側のもの） */
+/** 構造ツリーの details 要素に対応する BinaryRange を探す（data-path をたどる） */
 function findRangeOfDetails(details: HTMLElement | null): BinaryRange | undefined {
-    if (!details || !currentParseResult) return undefined;
-    const offset = parseInt(details.dataset.offset!);
-    const length = parseInt(details.dataset.length!);
-    const name = decodeURIComponent(details.dataset.name ?? '');
-    return getRangeContainsList(currentParseResult, offset, length)
-        .filter(range => range.name === name && range.data.byteOffset === offset && range.data.byteLength === length)
-        .pop();
+    if (!details || !currentParseResult || !details.dataset.path) return undefined;
+    let range: BinaryRange | undefined = currentParseResult;
+    for (const index of details.dataset.path.split('.').slice(1)) {
+        range = range?.subRanges[Number(index)];
+    }
+    return range;
 }
 
 /** 範囲を構造ツリーで開いてフォーカスし、Hex と構造ツリーで選択状態にする（表のモーダルからの移動に使う） */
 function revealRangeInStructure(range: BinaryRange): void {
     const offset = range.data.byteOffset;
     const length = range.data.byteLength;
-    const details = [...document.querySelectorAll<HTMLDetailsElement>(`.details-wrapper details[data-offset="${offset}"][data-length="${length}"]`)]
-        .filter(d => d.dataset.name === encodeURIComponent(range.name))
-        .pop();
+    const path = currentParseResult
+        ? getRangePathList(currentParseResult, offset, Math.max(1, length)).find(item => item.range === range)?.path
+        : undefined;
+    const details = path ? document.querySelector<HTMLDetailsElement>(`.details-wrapper details[data-path="${path}"]`) : null;
     if (details) {
         for (let element: HTMLElement | null = details; element; element = element.parentElement) {
             if (element instanceof HTMLDetailsElement) element.open = true;
@@ -2512,6 +2588,10 @@ function setupStructureEventListeners(): void {
         // クリックしたRangeに対応するTableの方の色付けをしたい
         const detailsElement = (e.target as HTMLElement).closest<HTMLElement>('[data-offset]');
         if (!detailsElement) return;
+        // 項目名ではなく値（summary の外）をクリックしたときも、その項目にフォーカスを移す（続けて ↑↓ で移動できるように）
+        if (!(e.target as HTMLElement).closest('summary')) {
+            detailsElement.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
+        }
         selectRangeInViews(parseInt(detailsElement.dataset.offset!), parseInt(detailsElement.dataset.length!));
     });
 
@@ -2626,15 +2706,17 @@ function setupHexTableEventListeners(): void {
         const offset = parseInt(target.dataset.offset);
 
         // ハイライト対象のRangeを取得（全階層）
-        const allRangeList: BinaryRange[] = getRangeContainsList(currentParseResult, offset);
-        
+        const pathList = getRangePathList(currentParseResult, offset);
+        const allRangeList: BinaryRange[] = pathList.map(item => item.range);
+
         // 対応するアコーディオンを開く（親から子まで全階層）
-        allRangeList.forEach(range => {
-            const detailsElement = document.querySelector<HTMLDetailsElement>(
-                `.details-wrapper details[data-offset="${range.data.byteOffset}"][data-length="${range.data.byteLength}"]`
-            );
+        // 親と子が同じバイト範囲のこともあるので、範囲ではなくツリー上の位置で探す
+        let deepestDetails: HTMLDetailsElement | null = null;
+        pathList.forEach(({ path }) => {
+            const detailsElement = document.querySelector<HTMLDetailsElement>(`.details-wrapper details[data-path="${path}"]`);
             if (detailsElement) {
                 detailsElement.open = true;
+                deepestDetails = detailsElement;
             }
         });
 
@@ -2646,16 +2728,13 @@ function setupHexTableEventListeners(): void {
         ...document.querySelectorAll<HTMLElement>('.details-wrapper details')
         ].forEach(e => highlight(e, highlightRangeList));
 
-        // クリックした構造に対応する箇所にスクロール
-        const deepestDetails = [...document.querySelectorAll<HTMLElement>('.details-wrapper details')]
-            .filter(d => parseInt(d.dataset.highlight!) > 0)
-            .reduce((acc, details) => 
-                parseInt(details.dataset.highlight!) >= parseInt(acc.dataset.highlight!) ? details : acc
-            , document.querySelector<HTMLElement>('.details-wrapper details')!);
-        
-        if (deepestDetails) {
-            deepestDetails.scrollIntoView({
-                behavior: 'smooth', 
+        // クリックしたバイトを含む一番内側の項目にフォーカスしてスクロール（続けて ↑↓ で移動できるように）
+        const deepest = deepestDetails as HTMLDetailsElement | null;
+        if (deepest) {
+            const summary = deepest.querySelector<HTMLElement>(':scope > summary');
+            summary?.focus({ preventScroll: true });
+            (summary ?? deepest).scrollIntoView({
+                behavior: 'smooth',
                 block: 'center'
             });
         }
@@ -2871,7 +2950,19 @@ const toHexTableHtmlString = (hexRange: BinaryRange, pageIndex: number = 0): str
         `;
 }
 
-const toStructureHtmlString = (segment: BinaryRange, parentIsArray = false): string => {
+/**
+ * offset〜length を含む範囲を、外側から順に、構造ツリーでの位置（data-path。子の番号を「.」でつないだもの）付きで返す
+ * 親と子が同じバイト範囲のこともあるので、構造ツリーの details を探すときは offset と length ではなく path で探す
+ */
+const getRangePathList = (range: BinaryRange, offset: number, length: number = 1, path = '0'): { range: BinaryRange; path: string }[] =>
+    range.contains(offset, length)
+        ? range.subRanges.reduce<{ range: BinaryRange; path: string }[]>(
+            (acc, child, index) => [...acc, ...getRangePathList(child, offset, length, `${path}.${index}`)]
+            , [{ range, path }]
+        )
+        : [];
+
+const toStructureHtmlString = (segment: BinaryRange, parentIsArray = false, path = '0'): string => {
     // 説明は <summary> の中に置き、折りたたんでいても見えるようにする（表示/非表示は CSS のクラスで切り替える）
     const docHtml = segment.doc ? `<span class="structure-doc">${escapeHtml(segment.doc)}</span>` : '';
     // 配列は「表で表示（N件）」、配列の要素ではない構造（子を持つ項目）は 1 行の表で見られる「表」ボタンを付ける
@@ -2884,10 +2975,10 @@ const toStructureHtmlString = (segment: BinaryRange, parentIsArray = false): str
             ? '<button type="button" class="array-table-btn struct-table-btn" title="この構造を表形式（1行）で表示">▦ 表</button>'
             : '';
     return `
-<details data-name="${encodeURIComponent(segment.name)}" data-offset="${segment.data.byteOffset}" data-length="${segment.data.byteLength}" data-highlight="0">
-  <summary><span class="cancel-toggle"> ${escapeHtml(segment.name)} (${rangeToString(segment)})</span>${arrayHtml}${docHtml}</summary>
+<details data-path="${path}" data-name="${encodeURIComponent(segment.name)}" data-offset="${segment.data.byteOffset}" data-length="${segment.data.byteLength}" data-highlight="0"${segment.error ? ' class="structure-error"' : ''}>
+  <summary><span class="cancel-toggle"> ${segment.error ? '✖ ' : ''}${escapeHtml(segment.name)} (${rangeToString(segment)})</span>${arrayHtml}${docHtml}${segment.error ? `<span class="structure-error-message">${escapeHtml(segment.error)}</span>` : ''}</summary>
     ${escapeHtml(segment.interpret(getInterpretOptions()))}
-    ${segment.subRanges.reduce((acc, child) => acc + toStructureHtmlString(child, segment.isArray === true), "")}
+    ${segment.subRanges.reduce((acc, child, index) => acc + toStructureHtmlString(child, segment.isArray === true, `${path}.${index}`), "")}
 </details>
 `;
 }
@@ -3011,6 +3102,8 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
     let guiMetaId: string | null = null;
     // 文字コードは構造ビューで切り替えるので GUI には欄を置かない。YAML の meta.encoding はそのまま書き戻す
     let guiMetaEncoding: string | null = null;
+    // GUIビルダーで編集しない部分（トップレベルの doc と types）。YAMLへ戻すときに後ろへそのまま付ける（付けないと types が消える）
+    let guiExtraYaml = '';
     // GUIビルダーでの編集はYAMLのテキストエリアに反映されないため、
     // YAMLからGUIを作った時点の「GUIから生成したYAML」を覚えておき、未保存の変更があるかの判定に使う
     let guiBaselineYaml: string | null = null;
@@ -3023,10 +3116,12 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
         // YAMLからGUIへ同期
         guiMetaId = null;
         guiMetaEncoding = null;
+        guiExtraYaml = '';
         try {
             const yamlText = ksyTextArea!.value.trim();
             if (yamlText) {
                 const schema = parseKsySchema(yamlText);
+                guiExtraYaml = extractNonGuiSchemaYaml(yamlText);
 
                 // メタ情報の同期
                 guiMetaId = schema.meta.id || null;
@@ -3251,8 +3346,8 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
         row.style.borderRadius = '4px';
 
         row.innerHTML = `
-            <div style="display: flex; flex-direction: column; flex: 1; gap: 4px;">
-                <div style="display: flex; gap: 6px; align-items: center;">
+            <div style="display: flex; flex-direction: column; flex: 1; gap: 4px; min-width: 0;">
+                <div class="gui-field-main" style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
                     <input type="text" class="field-id" placeholder="id (例: magic)" style="flex: 2; min-width: 80px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" />
                     <input type="text" list="type-options" class="field-type" placeholder="type (例: u1, png)" style="flex: 2; min-width: 80px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" />
                     <input type="text" class="field-size" placeholder="size" disabled style="flex: 1; min-width: 40px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" title="文字列等のサイズ指定(数値または式)" />
@@ -3286,13 +3381,11 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
         // 型がstr/strz/bytesの場合はsizeを有効化
         const typeInput = row.querySelector<HTMLInputElement>('.field-type')!;
         const sizeInput = row.querySelector<HTMLInputElement>('.field-size')!;
+        // 型を打ち直している途中（「b」「by」…）でサイズが消えないよう、無効にするだけで値は消さない
+        // （サイズを使わない型では、YAML に書き出すときに無視される）
         typeInput.addEventListener('input', () => {
-            if (typeInput.value === 'str' || typeInput.value === 'strz' || typeInput.value === 'bytes') {
-                sizeInput.disabled = false;
-            } else {
-                sizeInput.disabled = true;
-                sizeInput.value = '';
-            }
+            const type = typeInput.value.trim();
+            sizeInput.disabled = !(type === 'str' || type === 'strz' || type === 'bytes');
         });
 
         // 削除ボタン
@@ -3464,6 +3557,13 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
             }
         }
 
-        return yaml;
+        return yaml + guiExtraYaml;
     };
 }
+// バージョン表記（package.json の version と、ビルドしたコミット・日付。vite.config.ts で埋め込む）
+(() => {
+    const versionElement = document.querySelector<HTMLSpanElement>('#app-version')!;
+    versionElement.textContent = `v${__APP_VERSION__}`;
+    const detail = [__APP_COMMIT__ && `コミット ${__APP_COMMIT__}`, `ビルド ${__APP_BUILD_DATE__}`].filter(Boolean).join(' / ');
+    attachTooltip(versionElement, () => ({ anchor: versionElement, content: { title: `Binary Viewer v${__APP_VERSION__}`, body: detail } }));
+})();
