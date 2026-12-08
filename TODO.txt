@@ -51,7 +51,7 @@ GeneralPurposeBitFlagによってはファイル名をUTF8で解釈する必要�
 [ ] Hexクリック時、全 td・全 details を走査してハイライトしている（O(N)）。（同じ範囲のノードが入れ子だと外側しか開かない件は、details に data-path を付けて位置で探すようにして解決済み）
 [ ] BinaryRange のオフセットが data.byteOffset 頼みで、「ルートが ArrayBuffer の先頭（byteOffset 0）」という暗黙の前提がある
 [ ] KSY 式: size / repeat-expr に数値かフィールド名しか書けない（length - 2 などの算術、_parent / _root は不可）
-[ ] テストがない。パーサー（ZIP・Text・KSY）は純粋関数なので、vitest などで単体テストを書きやすい
+[x] テストがない。パーサー（ZIP・Text・KSY）は純粋関数なので、vitest などで単体テストを書きやすい → Vitest の単体テストと Playwright の画面操作テストを入れ、CI で落ちたら公開しないようにした
 [ ] counter.ts が未使用（Vite テンプレートの残骸）
 
 [x] KSY: hex 型と bytes 型の役割が重なっている（違いは表示の 0x の有無と、式から参照したときの値が文字列か Uint8Array かだけ）。どちらかに統一したい → hex 型を削除して bytes に一本化した

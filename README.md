@@ -269,6 +269,22 @@ npm run dev
 npm run build
 ```
 
+## テスト
+
+```bash
+cd binary-viewer
+npm test            # 単体テスト（Vitest）: KSY パーサー・YAML / CSV・保存とエクスポート・スキーマの階層
+npm run test:e2e    # 画面の操作テスト（Playwright）: 開発サーバーを立ち上げ、Chromium で読み込み・クリック・キー操作などを確かめる
+npm run test:all    # 両方
+```
+
+- 初めて画面の操作テストを動かすときは、テスト用のブラウザを入れる: `npx playwright install chromium`
+- 操作を目で見るときは、ブラウザを表示して 1 件ずつゆっくり動かす（PowerShell）: `$env:SLOWMO=400; npx playwright test --headed --workers=1`。`SLOWMO` は 1 操作ごとに待つミリ秒
+- 付属の Chromium が起動できない環境では、PC の Edge で動かせる: `$env:PW_CHANNEL='msedge'`（Chrome なら `chrome`）
+- テストは `binary-viewer/tests/` にある（`unit/` が単体テスト、`e2e/` が画面の操作テスト、`fixtures/` が共通のスキーマとデータ）
+- `main` に push すると、GitHub Actions で両方のテストを動かし、1つでも落ちたら GitHub Pages には公開しない
+- テストの道具（Vitest・Playwright）は開発用の依存で、ビルドした HTML には入らない
+
 ## ライセンス
 
 MIT

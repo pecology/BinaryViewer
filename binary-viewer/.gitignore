@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# テストの結果（Playwright）
+test-results
+playwright-report

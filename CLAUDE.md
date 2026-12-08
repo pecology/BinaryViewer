@@ -10,6 +10,7 @@
 - `binary-viewer/docs/ksy-implementation-spec.md` — KSYパーサーの仕様と設計判断。KSY関連を変更する前に読むこと
 - `docs/schema-spec.md` — 利用者向けのパーサー定義仕様書（AI にスキーマを書かせるときに渡す想定）。`docs/manual.md` は画面の説明書
 - `binary-viewer/public/samples/*.ksy` — サンプルスキーマ
+- `binary-viewer/tests/` — 単体テスト（unit）と画面の操作テスト（e2e）
 
 ## コマンド
 
@@ -17,9 +18,22 @@
 cd binary-viewer
 npm run dev      # 開発サーバー
 npm run build    # tsc による型チェック + vite build（dist/index.html に単一HTMLを出力）
+npm test         # 単体テスト（Vitest。tests/unit）
+npm run test:e2e # 画面の操作テスト（Playwright。tests/e2e。ポート 5180 で開発サーバーを自動で立ち上げる）
+npm run test:all # 両方
 ```
 
-テストフレームワークや linter は無い。変更後は `npm run build` が通ることを必ず確認する（CI もこれを実行する）。tsconfig は `strict` + `noUnusedLocals` / `noUnusedParameters` / `erasableSyntaxOnly` なので、未使用の変数・import や `enum` 等はビルドエラーになる。
+linter は無い。変更後は `npm run build` と `npm run test:all` が通ることを必ず確認する（CI も build・単体テスト・画面の操作テストを実行し、落ちたら Pages に公開しない）。
+
+tsconfig は `strict` + `noUnusedLocals` / `noUnusedParameters` / `erasableSyntaxOnly` なので、未使用の変数・import や `enum` 等はビルドエラーになる。
+
+## テスト
+
+- `tests/unit/` — Vitest の単体テスト。Node で動かし、localStorage は `tests/unit/setup.ts` のメモリ上の簡易版（テストごとに空にする）
+- `tests/e2e/` — Playwright の画面操作テスト（Chromium）。`helpers.ts` の `openApp` で保存済みスキーマを入れてから開く。構造ツリーの項目は `data-path`、Hex のセルは `data-offset` で指す
+- `tests/fixtures/` — 共通のスキーマ（説明書のサンプルと同じセンサーログ）とデータ
+- 不具合を直したら、その不具合で落ちるテストを足す（直す前に落ちること、直した後に通ることを確かめる）。機能を足したら、その使い方のテストを足す
+- テストの道具は devDependencies だけで、ビルド結果（単一HTML）には入らない（「外部ライブラリは追加しない」はアプリ本体の話）
 
 ## アーキテクチャ
 
@@ -61,6 +75,6 @@ npm run build    # tsc による型チェック + vite build（dist/index.html �
 - コメント・ドキュメントは日本語
 - インデントは4スペース
 - ファイル名・ログ等の外部由来文字列を HTML に埋め込むときは `escapeHtml` を通す
-- 外部ライブラリは追加しない（単一HTML・依存ゼロの方針）
+- 外部ライブラリは追加しない（単一HTML・依存ゼロの方針。テスト用の devDependencies は除く）
 - KSY の機能を追加・変更したら `README.md` の KSY 説明と `docs/ksy-implementation-spec.md`、`docs/schema-spec.md` も更新する
 - バージョンは `binary-viewer/package.json` の `version`（SemVer。リリース時に手で上げる）。コミットのハッシュと日付は `vite.config.ts` がビルド時に埋め込む

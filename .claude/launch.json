@@ -4,8 +4,34 @@
     {
       "name": "binary-viewer",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "binary-viewer", "run", "dev", "--", "--port", "5173", "--strictPort"],
+      "runtimeArgs": [
+        "--prefix",
+        "binary-viewer",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
       "port": 5173
+    },
+    {
+      "name": "test-report",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        "binary-viewer",
+        "vite",
+        "preview",
+        "binary-viewer",
+        "--outDir",
+        "playwright-report",
+        "--port",
+        "9323",
+        "--strictPort"
+      ],
+      "port": 9323
     }
   ]
 }

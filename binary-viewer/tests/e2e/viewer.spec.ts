@@ -1,0 +1,162 @@
+/**
+ * 画面の操作テスト: 読み込み → 構造と Hex の表示 → クリック・キー操作・検索・表・エラー表示
+ *
+ * センサーログ（説明書のサンプル）の構造ツリーの data-path:
+ *   0 ルート / 0.0 header / 0.1 count / 0.2 records
+ *   0.2.N records[N] / 0.2.N.0 sensor（0.2.N.0.0 id, 0.2.N.0.1 temperature）/ 0.2.N.1 label
+ */
+
+import { expect, test } from '@playwright/test';
+import { SENSOR_LOG_HEX, clickValueText, expandAll, focusedStructurePath, hexCell, inputHex, openApp, structureItem } from './helpers';
+
+test.beforeEach(async ({ page }) => {
+    await openApp(page);
+});
+
+test('起動するとバージョンと、保存済みのスキーマが選ばれた状態で出る', async ({ page }) => {
+    await expect(page.locator('#app-version')).toHaveText(/^v\d+\.\d+\.\d+$/);
+    await expect(page.locator('#parser-picker-btn')).toContainText('センサーログ');
+});
+
+test('テキストで入れた 16 進ダンプを、Hex と構造に表示する', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expect(page.locator('#hex-table td[data-offset]')).toHaveCount(44);
+    await expect(structureItem(page, '0').locator(':scope > summary')).toContainText('サンプル-センサーログ');
+    await expandAll(page);
+    await expect(structureItem(page, '0.1')).toContainText('3 (U2)');
+    await expect(structureItem(page, '0.2.2.1')).toContainText('"OUTSIDE"');
+});
+
+test('項目名の「-」でまとめた項目は、入れ子で表示する', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    await expect(structureItem(page, '0.2.1.0').locator(':scope > summary')).toContainText('sensor (14 ～ 17)');
+    await expect(structureItem(page, '0.2.1.0.0').locator(':scope > summary')).toContainText('id');
+    await expect(structureItem(page, '0.2.1.0.1')).toContainText('282 (S2)');
+});
+
+test('構造の項目をクリックすると、Hex の同じ範囲に深さに応じた色を付ける', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    // records › records[0] › sensor › temperature（オフセット 10〜11）
+    await structureItem(page, '0.2.0.0.1').locator(':scope > summary').click();
+    await expect(hexCell(page, 10)).toHaveAttribute('data-highlight', '4');
+    await expect(hexCell(page, 11)).toHaveAttribute('data-highlight', '4');
+    // 同じ sensor の id は 3 段（records・records[0]・sensor）
+    await expect(hexCell(page, 8)).toHaveAttribute('data-highlight', '3');
+    // records の外（count）は色なし
+    await expect(hexCell(page, 6)).toHaveAttribute('data-highlight', '0');
+});
+
+test('Hex をクリックすると、同じ範囲の一番内側の項目まで開いてフォーカスし、↓ で次の項目へ移れる（要望 10）', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    // 何も開いていない状態から、2 件目の temperature（オフセット 22）をクリック
+    await page.locator('#collapse-all-btn').click();
+    await hexCell(page, 22).click();
+    expect(await focusedStructurePath(page)).toBe('0.2.1.0.1');
+    for (const path of ['0', '0.2', '0.2.1', '0.2.1.0']) {
+        await expect(structureItem(page, path)).toHaveAttribute('open', '');
+    }
+    await page.keyboard.press('ArrowDown');
+    expect(await focusedStructurePath(page)).toBe('0.2.1.1');
+    await expect(hexCell(page, 24)).toHaveAttribute('data-highlight', '3');
+});
+
+test('値（項目名の外）をクリックしたあとも、↑↓ で項目を移れる（要望 11）', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    await clickValueText(page, '0.1');
+    expect(await focusedStructurePath(page)).toBe('0.1');
+    await page.keyboard.press('ArrowDown');
+    expect(await focusedStructurePath(page)).toBe('0.2');
+    await page.keyboard.press('ArrowUp');
+    expect(await focusedStructurePath(page)).toBe('0.1');
+});
+
+test('構造の検索: 名前で探す・値で探す（10 進でも 16 進でも見つかる）（要望 5）', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    const search = page.locator('#structure-search-input');
+    const selected = page.locator('.details-wrapper details.search-selected');
+
+    await search.fill('label');
+    await expect(selected).toHaveAttribute('data-path', '0.2.0.1');
+    await search.press('Enter');
+    await expect(selected).toHaveAttribute('data-path', '0.2.1.1');
+
+    await page.locator('#structure-search-mode').selectOption('value');
+    await search.fill('282');
+    await expect(selected).toHaveAttribute('data-path', '0.2.1.0.1');
+    await search.fill('0xfff6');
+    await expect(selected).toHaveAttribute('data-path', '0.2.2.0.1');
+    await search.fill('outside');
+    await expect(selected).toHaveAttribute('data-path', '0.2.2.1');
+});
+
+test('パースに失敗すると、場所・オフセット・原因と、失敗した所までの結果を出す（要望 4）', async ({ page }) => {
+    // 2 件目のラベルの途中で切れたデータ
+    await inputHex(page, SENSOR_LOG_HEX.split(' ').slice(0, 26).join(' '));
+    const error = page.locator('#error-message');
+    await expect(error).toContainText('records[1] › label');
+    await expect(error).toContainText('データが足りません');
+    await expect(page.locator('.details-wrapper details.structure-error')).toHaveCount(1);
+    await expandAll(page);
+    await expect(structureItem(page, '0.2.0.1')).toContainText('"ROOM-A"');
+});
+
+test('直したデータを入れ直すと、エラー表示は消える', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX.split(' ').slice(0, 26).join(' '));
+    await expect(page.locator('#error-message')).toContainText('データが足りません');
+    await page.locator('#hex-text-input').fill(SENSOR_LOG_HEX);
+    await expect(page.locator('#error-message')).toBeEmpty();
+    await expect(page.locator('.details-wrapper details.structure-error')).toHaveCount(0);
+});
+
+test('Hex のセルを書き換えると、構造を作り直す', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    // count（オフセット 6）を 3 → 2 に
+    await hexCell(page, 6).dblclick();
+    await page.locator('#hex-table input.hex-edit-input').fill('02');
+    await page.keyboard.press('Escape');
+    await expandAll(page);
+    await expect(structureItem(page, '0.1')).toContainText('2 (U2)');
+    await expect(structureItem(page, '0.2').locator(':scope > summary')).toContainText('表で表示（2件）');
+});
+
+test('表で表示: 入れ子の列を展開でき、行のダブルクリックで構造へ移る（要望 9）', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    await page.locator('.array-table-btn', { hasText: '3件' }).click();
+    const table = page.locator('.array-table');
+    await expect(page.locator('.array-table-title')).toContainText('records（3件）');
+
+    // sensor は折りたたまれた 1 列
+    const sensorHeader = table.locator('th[data-toggle]');
+    await expect(sensorHeader).toContainText('sensor');
+    await expect(table.locator('thead th', { hasText: 'temperature' })).toHaveCount(0);
+
+    // 列の見出しをクリックすると、子の項目の列に展開する
+    await sensorHeader.click();
+    await expect(table.locator('thead th', { hasText: 'temperature' })).toHaveCount(1);
+    await expect(table.locator('tbody tr[data-index="2"]')).toContainText('-10');
+
+    // 全折りたたみ → 全展開
+    await page.locator('.array-table-collapse-all').click();
+    await expect(table.locator('thead th', { hasText: 'temperature' })).toHaveCount(0);
+    await page.locator('.array-table-expand-all').click();
+    await expect(table.locator('thead th', { hasText: 'temperature' })).toHaveCount(1);
+
+    // 行をダブルクリックすると閉じて、その要素を構造で選ぶ
+    await table.locator('tbody tr[data-index="1"]').dblclick();
+    await expect(table).toBeHidden();
+    expect(await focusedStructurePath(page)).toBe('0.2.1');
+    await expect(hexCell(page, 20)).toHaveAttribute('data-highlight', '2');
+});
+
+test('拡張子の紐付けは、ファイル入力のときだけ表示する（要望 3）', async ({ page }) => {
+    const section = page.locator('#ext-mapping-section');
+    await expect(section).toBeVisible();
+    await page.getByRole('radio', { name: 'テキスト' }).check();
+    await expect(section).toBeHidden();
+    await page.getByRole('radio', { name: 'ファイル' }).check();
+    await expect(section).toBeVisible();
+});
