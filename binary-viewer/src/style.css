@@ -963,6 +963,17 @@ body.column-resizing {
   flex: 1;
   overflow-y: auto;
   padding: 10px;
+  /* 列の幅に合わせて文字を小さくするため（下の font-size の 100cqi） */
+  container-type: inline-size;
+}
+
+/*
+ * 列が狭いときは、1 行（位置の列 + 1行のバイト数）が収まるよう文字を小さくする（16px〜9px）
+ * 1 セルの幅は、測るとおよそ「文字の大きさ × 1.16 + 6.5px」（2 桁の文字 + 余白と枠）。9px でも入らないときだけ横スクロールになる
+ * --hex-columns は main.ts が table に設定する
+ */
+.hex-panel #hex-table table {
+  font-size: clamp(9px, calc((100cqi / var(--hex-columns, 17) - 6.5px) / 1.16), 16px);
 }
 
 /* 構造パネル */
@@ -1967,4 +1978,69 @@ thead th {
   font-weight: normal;
   color: #999;
   cursor: default;
+}
+
+/* トースト（toast.ts）。モーダル（z-index 1100）より上に出す。ツールチップ（2000）よりは下 */
+.toast-container {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: auto;
+  animation: toast-in 0.15s ease-out;
+}
+
+.toast-success { background-color: #e8f5e9; border-color: #81c784; color: #1b5e20; }
+.toast-info { background-color: #e3f2fd; border-color: #90caf9; color: #0d47a1; }
+.toast-warning { background-color: #fff8e1; border-color: #ffd54f; color: #6d4c00; }
+.toast-error { background-color: #ffebee; border-color: #ef9a9a; color: #b71c1c; }
+
+.toast-icon {
+  flex-shrink: 0;
+  font-weight: bold;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.toast-close {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.toast-close:hover {
+  opacity: 1;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }

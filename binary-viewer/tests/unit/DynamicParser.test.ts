@@ -319,6 +319,22 @@ seq:
         expect(result.error?.message).toContain('"missing" が見つかりません');
     });
 
+    it('size・repeat-expr の計算式が負の数や小数になると、その項目で失敗する', () => {
+        const yaml = `
+meta:
+  id: t
+seq:
+  - id: len
+    type: u1
+  - id: body
+    type: bytes
+    size: len - 5
+`;
+        const result = parse(yaml, '02 AA BB');
+        expect(result.error?.path).toEqual(['body']);
+        expect(result.error?.message).toContain('0 以上の整数');
+    });
+
     it('contents が違うときは警告にして、読み進める', () => {
         const wrong = 'FF' + SENSOR_LOG_HEX.slice(2);
         const result = parse(SENSOR_LOG_KSY, wrong);
@@ -326,6 +342,59 @@ seq:
         expect(result.warnings).toHaveLength(1);
         expect(result.warnings[0]).toContain('magic');
         expect(result.warnings[0]).toContain('期待: 53 4C 4F 47、実際: FF 4C 4F 47');
+    });
+});
+
+describe('size・repeat-expr の計算式', () => {
+    it('size に計算式を書ける（length - 2 など）', () => {
+        const yaml = `
+meta:
+  id: t
+seq:
+  - id: length
+    type: u1
+  - id: body
+    type: bytes
+    size: length - 2
+  - id: tail
+    type: u1
+`;
+        const result = parse(yaml, '04 AA BB CC');
+        expect(span(child(result.root, 'body'))).toEqual([1, 2]);
+        expect(span(child(result.root, 'tail'))).toEqual([3, 1]);
+    });
+
+    it('repeat-expr に計算式を書ける（括弧・掛け算・ビット演算）', () => {
+        const yaml = `
+meta:
+  id: t
+seq:
+  - id: rows
+    type: u1
+  - id: flags
+    type: u1
+  - id: cells
+    type: u1
+    repeat: expr
+    repeat-expr: (rows * 2) + (flags & 0x01)
+`;
+        const result = parse(yaml, '02 01 0A 0B 0C 0D 0E');
+        expect(child(result.root, 'cells').subRanges).toHaveLength(5);
+        expect(result.error).toBeUndefined();
+    });
+
+    it('- を含む項目名も、そのまま size に書ける', () => {
+        const yaml = `
+meta:
+  id: t
+seq:
+  - id: name-len
+    type: u1
+  - id: label
+    type: str
+    size: name-len
+`;
+        expect(span(child(parse(yaml, '02 41 42').root, 'label'))).toEqual([1, 2]);
     });
 });
 
@@ -361,6 +430,45 @@ seq:
         saveKsy('通信-機器A-ヘッダ', header);
         const result = parse('meta:\n  id: 通信-機器A\nseq:\n  - id: head\n    type: ヘッダ\n', '00 05', '通信-機器A');
         expect(child(result.root, 'head', 'length').interpret()).toBe('5 (U2)');
+    });
+
+    it('文字コードも参照先の meta.encoding に従い、参照元に戻ると元の文字コードになる', () => {
+        saveKsy('名前', 'meta:\n  id: 名前\n  encoding: shift_jis\nseq:\n  - id: text\n    type: str\n    size: 2\n');
+        const yaml = 'meta:\n  id: t\n  encoding: utf-8\nseq:\n  - id: sjis\n    type: 名前\n  - id: utf8\n    type: str\n    size: 3\n';
+        // 82 A0 = Shift_JIS の「あ」、E3 81 82 = UTF-8 の「あ」
+        const result = parse(yaml, '82 A0 E3 81 82');
+        expect(child(result.root, 'sjis', 'text').interpret()).toContain('あ');
+        expect(child(result.root, 'utf8').interpret()).toContain('あ');
+    });
+
+    it('型を使うフィールドに doc があれば、型側の doc より優先する（なければ型側の doc）', () => {
+        saveKsy('通信-機器A-ヘッダ', 'meta:\n  id: 通信-機器A-ヘッダ\ndoc: ヘッダの説明\nseq:\n  - id: length\n    type: u1\n');
+        const yaml = `
+meta:
+  id: 通信-機器A
+seq:
+  - id: first
+    type: ヘッダ
+    doc: 1 つ目のヘッダ
+  - id: second
+    type: ヘッダ
+  - id: inner
+    type: box
+    doc: フィールドの説明
+  - id: plain
+    type: box
+types:
+  box:
+    doc: 型の説明
+    seq:
+      - id: v
+        type: u1
+`;
+        const result = parse(yaml, '01 02 03 04', '通信-機器A');
+        expect(child(result.root, 'first').doc).toBe('1 つ目のヘッダ');
+        expect(child(result.root, 'second').doc).toBe('ヘッダの説明');
+        expect(child(result.root, 'inner').doc).toBe('フィールドの説明');
+        expect(child(result.root, 'plain').doc).toBe('型の説明');
     });
 
     it('参照先の中で失敗すると、参照元からの位置で返す', () => {

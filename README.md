@@ -75,7 +75,7 @@ KSYスキーマはJSON形式でも記述できます：
 | `strz` | NULL終端文字列 |
 | `bytes` | 解釈しないバイト列（`size`必須） |
 
-ほかに使えるキー（`if`・`consume`・`doc`・`encoding` など）や、書けないこと（計算式など）は [パーサー定義仕様書](docs/schema-spec.md) を見てください。
+ほかに使えるキー（`if`・`consume`・`doc`・`encoding` など）や、書けないこと（別の階層の参照など）は [パーサー定義仕様書](docs/schema-spec.md) を見てください。
 
 ### 配列（繰り返し）
 
@@ -115,7 +115,7 @@ types:
         type: u4
 ```
 
-`size` や `repeat-expr` から参照できるのは、**同じ階層の前にある項目**だけです（`header.count` のような別の階層の参照や、計算式は書けません）。
+`size` や `repeat-expr` から参照できるのは、**同じ階層の前にある項目**だけです（`header.count` のような別の階層の参照は書けません）。`size: length - 2` や `repeat-expr: rows * cols` のような計算式は書けます。
 
 ### 項目名の「-」で結果を入れ子にする
 

@@ -8,7 +8,7 @@ import { loadKsy, hasKsy } from '../ksyStorage';
 import { resolveSchemaReference } from '../schemaTree';
 import type { BinaryInterpretType, InterpretOptions } from '../BinaryInterpretType';
 import { BytesHexEncoding, formatInteger } from '../BinaryInterpretType';
-import { evaluateExpression, isTruthy, ExpressionError } from './ExpressionEvaluator';
+import { evaluateExpression, isTruthy, ExpressionError, type ExpressionValue } from './ExpressionEvaluator';
 import type {
     KsySchema,
     KsyField,
@@ -596,7 +596,7 @@ function parseSingleField(
     // ユーザー定義型
     if (isUserDefinedType(typeName, context.schema)) {
         const userType = context.schema.types![typeName];
-        return parseUserType(context, userType, displayName);
+        return parseUserType(context, userType, displayName, field.doc);
     }
 
     // 外部スキーマ（保存済みスキーマ）を試す。自分のサブパーサー → 自分のグループからの相対名 → フルネームの順に探す
@@ -606,27 +606,32 @@ function parseSingleField(
         try {
             const externalSchema = parseKsySchema(externalKsyText);
             
-            // 外部スキーマのコンテキストを一時的に設定
+            // 外部スキーマのコンテキストを一時的に設定（エンディアン・文字コードは参照先の meta に切り替える）
             const originalEndian = context.defaultEndian;
+            const originalEncoding = context.defaultEncoding;
             const originalSchema = context.schema;
             const originalSchemaName = context.schemaName;
-            
-            if (externalSchema.meta && externalSchema.meta.endian) {
+
+            if (externalSchema.meta?.endian) {
                 context.defaultEndian = externalSchema.meta.endian;
+            }
+            if (externalSchema.meta?.encoding) {
+                context.defaultEncoding = externalSchema.meta.encoding;
             }
             context.schema = externalSchema;
             // 外部スキーマの中の相対名は、外部スキーマ自身のグループを基準にする
             context.schemaName = externalName;
-            
-            // externalSchema は seq を持つため、KsyType と互換がある
-            const result = parseUserType(context, externalSchema as unknown as KsyType, displayName);
-            
-            // コンテキストを元に戻す
-            context.defaultEndian = originalEndian;
-            context.schema = originalSchema;
-            context.schemaName = originalSchemaName;
-            
-            return result;
+
+            try {
+                // externalSchema は seq を持つため、KsyType と互換がある
+                return parseUserType(context, externalSchema as unknown as KsyType, displayName, field.doc);
+            } finally {
+                // コンテキストを元に戻す
+                context.defaultEndian = originalEndian;
+                context.defaultEncoding = originalEncoding;
+                context.schema = originalSchema;
+                context.schemaName = originalSchemaName;
+            }
         } catch (e) {
             // 外部スキーマの中で起きたパースの失敗は、場所と途中結果を持っているのでそのまま伝える
             if (e instanceof KsyParseError) throw e;
@@ -637,11 +642,17 @@ function parseSingleField(
     throw new Error(`型 "${typeName}" が見つかりません（基本型・このスキーマの types・保存済みスキーマのどれにもありません）`);
 }
 
+/**
+ * ユーザー定義型（または保存済みスキーマ）の項目を読む
+ * @param fieldDoc 型を使う側のフィールドに書いた doc。あれば型側の doc より優先する
+ */
 function parseUserType(
     context: ParseContext,
     userType: KsyType,
-    displayName: string
+    displayName: string,
+    fieldDoc?: string
 ): [BinaryRange, Record<string, unknown>] {
+    const doc = fieldDoc ?? userType.doc;
     const startOffset = context.offset;
     
     // ユーザー定義型用のローカルスコープを作成
@@ -662,7 +673,7 @@ function parseUserType(
             const parseError = toKsyParseError(e, context, field.id);
             subRanges.push(parseError.partial);
             const end = getRangesEnd(subRanges, startOffset);
-            const partial = new BinaryRange(new Uint8Array(context.buffer, startOffset, end - startOffset), displayName, null, groupRangesByName(subRanges, context.buffer), userType.doc);
+            const partial = new BinaryRange(new Uint8Array(context.buffer, startOffset, end - startOffset), displayName, null, groupRangesByName(subRanges, context.buffer), doc);
             parseError.partial = partial;
             parseError.path.unshift(displayName);
             context.values = savedValues;
@@ -673,7 +684,7 @@ function parseUserType(
 
     const length = context.offset - startOffset;
     const data = new Uint8Array(context.buffer, startOffset, length);
-    const range = new BinaryRange(data, displayName, null, groupRangesByName(subRanges, context.buffer), userType.doc);
+    const range = new BinaryRange(data, displayName, null, groupRangesByName(subRanges, context.buffer), doc);
     
     // スコープを復元
     context.values = savedValues;
@@ -682,23 +693,33 @@ function parseUserType(
 }
 
 /**
- * 式を評価（フィールド参照または数値リテラル）
+ * size・repeat-expr の式を評価する（数値、項目名、または `length - 2` のような計算式）
+ * 結果は 0 以上の整数でなければならない
  */
 function resolveExpr(context: ParseContext, expr: number | string, label = '式'): number {
     if (typeof expr === 'number') {
         return expr;
     }
 
-    // フィールド参照
-    const value = context.values[expr];
-    if (typeof value === 'number') {
-        return value;
+    const trimmed = expr.trim();
+    // 項目名だけを書いて、その項目が数値でないとき
+    const plain = Object.prototype.hasOwnProperty.call(context.values, trimmed) ? context.values[trimmed] : undefined;
+    if (plain !== undefined && typeof plain !== 'number') {
+        throw new Error(`${label} に書いた "${expr}" は数値ではありません（${Array.isArray(plain) ? '配列' : typeof plain === 'string' ? '文字列' : 'バイト列や構造'}です）`);
     }
 
-    if (value === undefined) {
-        throw new Error(`${label} に書いた "${expr}" が見つかりません。数値か、この項目より前（同じ階層）にある数値の項目名を書いてください`);
+    let value: ExpressionValue;
+    try {
+        value = evaluateExpression(trimmed, context.values);
+    } catch (e) {
+        if (e instanceof ExpressionError) throw new Error(`${label} の式 "${expr}" を計算できません（${e.message}）`);
+        throw e;
     }
-    throw new Error(`${label} に書いた "${expr}" は数値ではありません（${Array.isArray(value) ? '配列' : typeof value === 'string' ? '文字列' : 'バイト列や構造'}です）`);
+    if (typeof value === 'boolean') value = value ? 1 : 0;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+        throw new Error(`${label} の式 "${expr}" の結果が 0 以上の整数になりません（結果: ${typeof value === 'number' ? value : '数値でない値'}）`);
+    }
+    return value;
 }
 
 /**

@@ -98,6 +98,31 @@ test('Hex をクリックすると、同じ範囲の一番内側の項目まで�
     await expect(hexCell(page, 24)).toHaveAttribute('data-highlight', '3');
 });
 
+test('↑↓ は見えている 1 つ上 / 下の行へ移る（開いている前の項目の中の最後の行へも入る）', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    await structureItem(page, '0.2.1').locator(':scope > summary').click();
+
+    // records[1] の 1 つ上は、開いている records[0] の最後の行（label）
+    await page.keyboard.press('ArrowUp');
+    expect(await focusedStructurePath(page)).toBe('0.2.0.1');
+    await page.keyboard.press('ArrowUp');
+    expect(await focusedStructurePath(page)).toBe('0.2.0.0.1');
+    // ↓ で同じ道を戻る
+    await page.keyboard.press('ArrowDown');
+    expect(await focusedStructurePath(page)).toBe('0.2.0.1');
+    await page.keyboard.press('ArrowDown');
+    expect(await focusedStructurePath(page)).toBe('0.2.1');
+
+    // records[0] を閉じると、その中は飛ばす
+    await structureItem(page, '0.2.0').evaluate(details => { (details as HTMLDetailsElement).open = false; });
+    await structureItem(page, '0.2.1').locator(':scope > summary').focus();
+    await page.keyboard.press('ArrowUp');
+    expect(await focusedStructurePath(page)).toBe('0.2.0');
+    await page.keyboard.press('ArrowDown');
+    expect(await focusedStructurePath(page)).toBe('0.2.1');
+});
+
 test('値（項目名の外）をクリックしたあとも、↑↓ で項目を移れる（要望 11）', async ({ page }) => {
     await inputHex(page, SENSOR_LOG_HEX);
     await expandAll(page);
@@ -170,6 +195,26 @@ test('構造の列が 360px でも、見出しの検索欄・ボタンがはみ�
     expect(overflow).toEqual([]);
 });
 
+test('Hex の列が狭くても、文字を小さくして 1 行が横スクロールなしで収まる', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    const measure = async (width: number) => page.locator('#hex-table').evaluate((table, panelWidth) => {
+        const panel = table.closest<HTMLElement>('.panel')!;
+        panel.style.flex = `0 0 ${panelWidth}px`;
+        panel.style.width = `${panelWidth}px`;
+        const inner = table.querySelector('table')!;
+        return {
+            overflow: Math.round(inner.getBoundingClientRect().width) > table.clientWidth - 20,
+            fontSize: parseFloat(getComputedStyle(inner).fontSize),
+        };
+    }, width);
+
+    const narrow = await measure(360);
+    expect(narrow.overflow).toBe(false);
+    expect(narrow.fontSize).toBeLessThan(16);
+    // 広ければ元の大きさのまま
+    expect((await measure(700)).fontSize).toBe(16);
+});
+
 test('直したデータを入れ直すと、エラー表示は消える', async ({ page }) => {
     await inputHex(page, SENSOR_LOG_HEX.split(' ').slice(0, 26).join(' '));
     await expect(page.locator('#error-message')).toContainText('データが足りません');
@@ -217,6 +262,22 @@ test('表で表示: 入れ子の列を展開でき、行のダブルクリック
     await expect(table).toBeHidden();
     expect(await focusedStructurePath(page)).toBe('0.2.1');
     await expect(hexCell(page, 20)).toHaveAttribute('data-highlight', '2');
+});
+
+test('表で表示: 長さ 0 の要素も、行のダブルクリックで構造へ移れる', async ({ page }) => {
+    // beforeEach のスキーマの代わりに、長さ 0 の文字列の配列を持つスキーマで開き直す
+    await page.evaluate(() => {
+        localStorage.clear();
+        localStorage.setItem('binary-viewer:ksy:空', 'meta:\n  id: 空\nseq:\n  - id: count\n    type: u1\n  - id: names\n    type: str\n    size: 0\n    repeat: expr\n    repeat-expr: count\n  - id: tail\n    type: u1\n');
+    });
+    await page.reload();
+    await inputHex(page, '02 FF');
+    await expandAll(page);
+    await page.locator('.array-table-btn', { hasText: '2件' }).click();
+    const table = page.locator('.array-table');
+    await table.locator('tbody tr[data-index="1"]').dblclick();
+    await expect(table).toBeHidden();
+    expect(await focusedStructurePath(page)).toBe('0.1.1');
 });
 
 test('複数データ解析: 状態で絞り込んだあと、レコードを開いて状態が変わると一覧も更新する', async ({ page }) => {

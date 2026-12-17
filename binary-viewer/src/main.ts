@@ -7,6 +7,7 @@ import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportSchemaBundle, 
 import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, NO_PARSER, type ParserType } from './extensionMapping.ts'
 import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
 import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, splitSchemaName, moveSchemaTreeNode, type SchemaTreeNode } from './schemaTree.ts'
+import { showToast } from './toast.ts'
 import { attachTooltip } from './tooltip.ts'
 import { setSchemaMetaId, toYamlScalar } from './ksy/SchemaMeta.ts'
 import { openArrayTable } from './arrayTable.ts'
@@ -1001,7 +1002,7 @@ function startSchemaRename(row: HTMLLIElement): void {
 function renameSchema(oldName: string, newName: string): boolean {
     const result = renameKsy(oldName, newName);
     if (!result.success) {
-        alert(`名前を変更できませんでした: ${result.error}`);
+        showToast(`名前を変更できませんでした: ${result.error}`, 'error');
         return false;
     }
     // パーサーの id は保存名にそろえる
@@ -1045,7 +1046,7 @@ function renameSchema(oldName: string, newName: string): boolean {
         messages.push(`"${newName}" の中の次の型は、グループが変わったため、変更前と同じスキーマを指さなくなりました。\n${[...new Set(brokenOwnTypes)].join('\n')}`);
     }
     if (messages.length > 0) {
-        alert(messages.join('\n\n'));
+        showToast(messages.join('\n\n'), 'warning');
     }
     return true;
 }
@@ -1664,19 +1665,19 @@ async function loadFile(file: File): Promise<void> {
 // 拡張子に紐づけボタン
 document.querySelector<HTMLButtonElement>('#link-ext-btn')!.addEventListener('click', () => {
     if (!currentFileName) {
-        alert('ファイルを選択してください');
+        showToast('ファイルを選択してください', 'error');
         return;
     }
     const ext = getExtensionFromFileName(currentFileName);
     if (!ext) {
-        alert('ファイルに拡張子がありません');
+        showToast('ファイルに拡張子がありません', 'error');
         return;
     }
     const parserValue = getCurrentParserValue();
     saveExtensionMapping(ext, parserValue);
     updateExtMappingInfo();
     updateExtMappingList();
-    alert(`拡張子 "${ext}" を "${parserValue}" に紐づけました`);
+    showToast(`拡張子 "${ext}" を "${parserValue}" に紐づけました`, 'success');
 });
 
 // 拡張子マッピング一覧を更新
@@ -1718,7 +1719,7 @@ updateExtMappingList();
 // ダウンロードボタン
 document.querySelector<HTMLButtonElement>('#download-btn')!.addEventListener('click', () => {
     if (!editableData || !currentFileName) {
-        alert('ファイルが読み込まれていません');
+        showToast('ファイルが読み込まれていません', 'error');
         return;
     }
     
@@ -1756,7 +1757,7 @@ document.querySelector<HTMLInputElement>('#ksyFileInput')!.addEventListener('cha
                 try {
                     textArea.value = convert(textArea.value);
                 } catch (err) {
-                    alert(`${label}への変換に失敗しました: ${err instanceof Error ? err.message : err}`);
+                    showToast(`${label}への変換に失敗しました: ${err instanceof Error ? err.message : err}`, 'error');
                 }
             });
         }
@@ -1778,11 +1779,11 @@ document.querySelector<HTMLButtonElement>('#ksy-save-btn')!.addEventListener('cl
     }
 
     if (!name) {
-        alert('スキーマ名を入力してください');
+        showToast('スキーマ名を入力してください', 'error');
         return;
     }
     if (!textArea.value.trim()) {
-        alert('スキーマ定義を入力してください');
+        showToast('スキーマ定義を入力してください', 'error');
         return;
     }
     // パーサーの id は保存名にそろえる（YAML / JSON の meta.id を保存名に書き換える）
@@ -1812,9 +1813,9 @@ document.querySelector<HTMLButtonElement>('#ksy-save-btn')!.addEventListener('cl
             parseAndDisplay();
         }
         
-        alert(`"${name}" を保存しました`);
+        showToast(`"${name}" を保存しました`, 'success');
     } else {
-        alert(`保存エラー: ${result.error}`);
+        showToast(`保存エラー: ${result.error}`, 'error');
     }
 });
 
@@ -1823,11 +1824,11 @@ document.querySelector<HTMLButtonElement>('#ksy-delete-btn')!.addEventListener('
     const nameInput = document.querySelector<HTMLInputElement>('#ksy-save-name')!;
     const name = nameInput.value.trim();
     if (!name) {
-        alert('削除するスキーマ名を入力してください');
+        showToast('削除するスキーマ名を入力してください', 'error');
         return;
     }
     if (!hasKsy(name)) {
-        alert(`"${name}" は保存されていません`);
+        showToast(`"${name}" は保存されていません`, 'error');
         return;
     }
     if (confirm(`"${name}" を削除しますか？`)) {
@@ -1836,7 +1837,7 @@ document.querySelector<HTMLButtonElement>('#ksy-delete-btn')!.addEventListener('
         updateKsySchemaList();
         nameInput.value = '';
         document.querySelector<HTMLTextAreaElement>('#ksyText')!.value = '';
-        alert(`"${name}" を削除しました`);
+        showToast(`"${name}" を削除しました`, 'success');
     }
 });
 
@@ -1846,7 +1847,7 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
     const content = textArea.value.trim();
     
     if (!content) {
-        alert('スキーマ定義を入力してください');
+        showToast('スキーマ定義を入力してください', 'error');
         return;
     }
     
@@ -1867,7 +1868,7 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
             showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
         }
     } else {
-        alert('ファイルを読み込んでください');
+        showToast('ファイルを読み込んでください', 'error');
     }
 });
 
@@ -1878,7 +1879,7 @@ document.querySelector<HTMLButtonElement>('#ksy-export-all-btn')!.addEventListen
     const names = Object.keys(bundle.schemas);
     
     if (names.length === 0) {
-        alert('エクスポートするスキーマがありません');
+        showToast('エクスポートするスキーマがありません', 'info');
         return;
     }
     
@@ -1893,7 +1894,7 @@ document.querySelector<HTMLButtonElement>('#ksy-export-all-btn')!.addEventListen
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     
-    alert(`${names.length} 件のスキーマを、設定（選択肢に出さない・並び順・拡張子の紐づけ）と一緒にエクスポートしました`);
+    showToast(`${names.length} 件のスキーマを、設定（選択肢に出さない・並び順・拡張子の紐づけ）と一緒にエクスポートしました`, 'success');
 });
 
 // KSYインポートボタン
@@ -1934,14 +1935,14 @@ document.querySelector<HTMLInputElement>('#ksy-import-file')!.addEventListener('
             if (errors.length > 0) {
                 message += `\n\nエラー:\n${errors.join('\n')}`;
             }
-            alert(message);
+            showToast(message, errors.length > 0 ? 'warning' : 'success');
         } else if (errors.length > 0) {
-            alert(`インポートエラー:\n${errors.join('\n')}`);
+            showToast(`インポートエラー:\n${errors.join('\n')}`, 'error');
         } else {
-            alert('インポートされたスキーマはありません');
+            showToast('インポートされたスキーマはありません', 'info');
         }
     } catch (err) {
-        alert(`インポートエラー: ${err instanceof Error ? err.message : String(err)}`);
+        showToast(`インポートエラー: ${err instanceof Error ? err.message : String(err)}`, 'error');
     }
     
     // ファイル選択をリセット
@@ -2529,6 +2530,12 @@ function selectRangeInViews(offset: number, length: number): void {
         );
 }
 
+/** 構造ツリーで今見えている項目（閉じた項目の中や、検索で隠れたものを除く）を上から順に返す */
+function getVisibleStructureItems(): HTMLDetailsElement[] {
+    return [...document.querySelectorAll<HTMLDetailsElement>('.details-wrapper details[data-path]')]
+        .filter(details => details.querySelector<HTMLElement>(':scope > summary')?.checkVisibility() ?? false);
+}
+
 /** 構造ツリーの details 要素に対応する BinaryRange を探す（data-path をたどる） */
 function findRangeOfDetails(details: HTMLElement | null): BinaryRange | undefined {
     if (!details || !currentParseResult || !details.dataset.path) return undefined;
@@ -2539,13 +2546,24 @@ function findRangeOfDetails(details: HTMLElement | null): BinaryRange | undefine
     return range;
 }
 
+/**
+ * 範囲（BinaryRange そのもの）の、構造ツリーでの data-path を探す（ルートは "0"）
+ * オフセットでは探さないので、長さ 0 の項目も見つかる
+ */
+function findStructurePathOfRange(root: BinaryRange, target: BinaryRange, path = '0'): string | undefined {
+    if (root === target) return path;
+    for (let i = 0; i < root.subRanges.length; i++) {
+        const found = findStructurePathOfRange(root.subRanges[i], target, `${path}.${i}`);
+        if (found) return found;
+    }
+    return undefined;
+}
+
 /** 範囲を構造ツリーで開いてフォーカスし、Hex と構造ツリーで選択状態にする（表のモーダルからの移動に使う） */
 function revealRangeInStructure(range: BinaryRange): void {
     const offset = range.data.byteOffset;
     const length = range.data.byteLength;
-    const path = currentParseResult
-        ? getRangePathList(currentParseResult, offset, Math.max(1, length)).find(item => item.range === range)?.path
-        : undefined;
+    const path = currentParseResult ? findStructurePathOfRange(currentParseResult, range) : undefined;
     const details = path ? document.querySelector<HTMLDetailsElement>(`.details-wrapper details[data-path="${path}"]`) : null;
     if (details) {
         for (let element: HTMLElement | null = details; element; element = element.parentElement) {
@@ -2656,38 +2674,17 @@ function setupStructureEventListeners(): void {
                 }
             }
         }
-        else if (e.key === "ArrowDown")
+        else if (e.key === "ArrowDown" || e.key === "ArrowUp")
         {
+            // エクスプローラーと同じく、見えている 1 つ下 / 上の行へ移る
+            // （開いている項目の中へ入る・開いている前の項目の最後の行へ移る、が ↑↓ で対称になる）
             e.preventDefault();
-
-            let next = detailsElement.open && detailsElement.querySelector<HTMLDetailsElement>('details')
-                ? detailsElement.querySelector<HTMLDetailsElement>('details')
-                : detailsElement.nextElementSibling as HTMLDetailsElement;
-
-            if (next === null) {
-                // 次の要素がない場合は、親の次の要素を探す
-                next = detailsElement.parentElement?.nextElementSibling as HTMLDetailsElement;
-            }
-
-            if (next !== null) {
-                next.querySelector("summary")?.focus();
-                next.click();
-            }
-        }
-        else if (e.key === "ArrowUp")
-        {
-            e.preventDefault();
-
-            let prev = detailsElement.previousElementSibling as HTMLDetailsElement;
-
-            if (prev === null || prev.tagName !== "DETAILS") {
-                // 前の要素がない場合は、親の次の要素を探す
-                prev = detailsElement.parentElement as HTMLDetailsElement;
-            }
-
-            if (prev !== null) {
-                prev.querySelector("summary")?.focus();
-                prev.click();
+            const visibleItems = getVisibleStructureItems();
+            const index = visibleItems.indexOf(detailsElement);
+            const target = index < 0 ? undefined : visibleItems[index + (e.key === "ArrowDown" ? 1 : -1)];
+            if (target) {
+                target.querySelector<HTMLElement>(':scope > summary')?.focus();
+                target.click();
             }
         }
 
@@ -2963,7 +2960,7 @@ const toHexTableHtmlString = (hexRange: BinaryRange, pageIndex: number = 0): str
     const offset = hexRange.data.byteOffset + (pageIndex * bytesPerPage);
     return `
             <div class="table-wrapper">
-            <table class="table table-sm table-bordered">
+            <table class="table table-sm table-bordered" style="--hex-columns: ${hexBytesPerRow + 1}">
                 <thead>
                     <tr>
                         <th>Pos</th>
@@ -3391,8 +3388,8 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
                 <div class="gui-field-main" style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
                     <input type="text" class="field-id" placeholder="id (例: magic)" style="flex: 2; min-width: 80px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" />
                     <input type="text" list="type-options" class="field-type" placeholder="type (例: u1, png)" style="flex: 2; min-width: 80px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" />
-                    <input type="text" class="field-size" placeholder="size" disabled style="flex: 1; min-width: 40px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" title="文字列等のサイズ指定(数値または式)" />
-                    <input type="text" class="field-repeat" placeholder="回数 (任意)" style="flex: 1; min-width: 40px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" title="配列にする場合の繰り返し回数（固定値またはフィールド名）" />
+                    <input type="text" class="field-size" placeholder="size" disabled style="flex: 1; min-width: 40px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" title="文字列等のサイズ指定（数値・フィールド名・length - 2 のような計算式）" />
+                    <input type="text" class="field-repeat" placeholder="回数 (任意)" style="flex: 1; min-width: 40px; padding: 4px; border: 1px solid #ccc; border-radius: 4px;" title="配列にする場合の繰り返し回数（固定値・フィールド名・count * 2 のような計算式）" />
                     <div class="field-if-control">
                         <textarea class="field-if" rows="1" placeholder="if (条件)" title="条件付きパース (例: field == 1)"></textarea>
                         <button type="button" class="field-if-expand" title="if条件を拡大して編集" aria-label="if条件を拡大して編集">⤢</button>
@@ -3503,7 +3500,7 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
 
         const rows = Array.from(guiFieldsContainer.children);
         if (rows.length === 0) {
-            if (!silent) alert('フィールドがありません');
+            if (!silent) showToast('フィールドがありません', 'error');
             return null;
         }
 
@@ -3542,10 +3539,13 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
             yaml += `  - id: ${fieldId}\n    type: ${fieldType}\n`;
             
             if (fieldRepeat) {
-                const isNumber = /^\d+$/.test(fieldRepeat);
-                if (!isNumber && !allFieldIds.includes(fieldRepeat)) {
+                // 項目名を 1 つだけ書いて、その項目が無いときだけ誤りとする（count * 2 などの計算式は書ける）
+                const isSingleName = /^[\p{L}_$][\p{L}\p{N}_$-]*$/u.test(fieldRepeat);
+                const nameExists = allFieldIds.includes(fieldRepeat)
+                    || fieldRepeat.split('-').every(part => allFieldIds.includes(part));
+                if (isSingleName && !nameExists) {
                     if (!silent) {
-                        alert(`フィールド "${fieldId}" の回数指定 "${fieldRepeat}" が不正です。\n数値、または存在する他のフィールド名を入力してください。`);
+                        showToast(`フィールド "${fieldId}" の回数指定 "${fieldRepeat}" が不正です。\n数値、他のフィールド名、またはそれらの計算式（count * 2 など）を入力してください。`, 'error');
                         hasError = true;
                     }
                 }
@@ -3572,7 +3572,7 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
             if (fieldType === 'str' || fieldType === 'bytes') {
                 if (!fieldSize) {
                     if (!silent) {
-                        alert(`フィールド "${fieldId}" (${fieldType}) にはサイズ(数値またはフィールド参照)が必要です。`);
+                        showToast(`フィールド "${fieldId}" (${fieldType}) にはサイズ(数値またはフィールド参照)が必要です。`, 'error');
                         hasError = true;
                     }
                 } else {

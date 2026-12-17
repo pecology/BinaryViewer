@@ -69,6 +69,27 @@ test('スキーマを編集して保存すると、すぐにパースし直す',
     expect((await storage(page))[`binary-viewer:ksy:${SENSOR_LOG_NAME}`]).toContain('id: record-count');
 });
 
+test('保存の完了は、alert ではなくトーストで知らせる（✕ で閉じられる）', async ({ page }) => {
+    await openApp(page);
+    // 上書きの確認（confirm）は今までどおり。知らせるだけの alert が出ないことを確かめる
+    const dialogs: string[] = [];
+    page.on('dialog', dialog => { if (dialog.type() === 'alert') dialogs.push(dialog.message()); });
+    await openManager(page, 'センサーログ');
+    await page.locator('#ksy-save-btn').click();
+
+    const toast = page.locator('.toast-success');
+    await expect(toast).toContainText(`"${SENSOR_LOG_NAME}" を保存しました`);
+    expect(dialogs).toEqual([]);
+    await toast.locator('.toast-close').click();
+    await expect(toast).toHaveCount(0);
+
+    // 入力が足りないときは、エラーのトースト
+    await page.locator('#ksy-save-name').fill('');
+    await page.locator('#ksy-save-btn').click();
+    await expect(page.locator('.toast-error')).toContainText('スキーマ名を入力してください');
+    expect(dialogs).toEqual([]);
+});
+
 test('GUI ビルダーで編集して保存しても、types とスキーマ全体の doc は残る', async ({ page }) => {
     await openApp(page);
     await openManager(page, 'センサーログ');
