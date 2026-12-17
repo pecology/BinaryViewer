@@ -327,6 +327,22 @@ export function extractNonGuiSchemaYaml(text: string): string {
     return out.length > 0 ? out.join('\n') + '\n' : '';
 }
 
+/**
+ * meta のうち、GUIビルダーで編集しないキー（id・endian 以外。encoding・file-extension など）を、
+ * meta の下に書く行（2 スペース字下げ）にして返す（なければ空文字）
+ * GUIビルダーから YAML を作り直すときに meta の後ろへ付けて、これらが消えないようにする
+ */
+export function extractNonGuiMetaYaml(text: string): string {
+    const meta = textToObject(text)['meta'];
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return '';
+    const out: string[] = [];
+    for (const [key, value] of Object.entries(meta as YamlObject)) {
+        if (key === 'id' || key === 'endian') continue;
+        out.push(...yamlEntry(key, value, '  '));
+    }
+    return out.length > 0 ? out.join('\n') + '\n' : '';
+}
+
 export function convertSchemaTextToYaml(text: string): string {
     return schemaObjectToYaml(textToObject(text));
 }

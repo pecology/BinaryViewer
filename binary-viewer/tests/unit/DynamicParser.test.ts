@@ -195,6 +195,38 @@ seq:
         expect(nine.root.subRanges.map(sub => sub.name)).toEqual(['kind', '未解析データ']);
     });
 
+    it('if に JavaScript を書いても実行せず、読まずに警告を出す', () => {
+        const evil = `
+meta:
+  id: t
+seq:
+  - id: kind
+    type: u1
+  - id: body
+    type: u1
+    if: kind.constructor.constructor("globalThis.__pwned = 1")()
+`;
+        const result = parse(evil, '01 02');
+        expect((globalThis as Record<string, unknown>).__pwned).toBeUndefined();
+        expect(result.root.subRanges.map(sub => sub.name)).toEqual(['kind', '未解析データ']);
+        expect(result.warnings.some(w => w.includes('body') && w.includes('if'))).toBe(true);
+    });
+
+    it('if の中で算術・ビット演算を使える', () => {
+        const flags = `
+meta:
+  id: t
+seq:
+  - id: flags
+    type: u1
+  - id: extra
+    type: u1
+    if: (flags & 0x04) != 0 and flags * 2 > 4
+`;
+        expect(parse(flags, '04 09').root.subRanges.map(sub => sub.name)).toEqual(['flags', 'extra']);
+        expect(parse(flags, '02 09').root.subRanges.map(sub => sub.name)).toEqual(['flags', '未解析データ']);
+    });
+
     it('consume: false の項目は位置を進めず、構造にも出さない（値は後ろの式から使える）', () => {
         const peek = `
 meta:
@@ -292,6 +324,8 @@ seq:
         const result = parse(SENSOR_LOG_KSY, wrong);
         expect(result.error).toBeUndefined();
         expect(result.warnings).toHaveLength(1);
+        expect(result.warnings[0]).toContain('magic');
+        expect(result.warnings[0]).toContain('期待: 53 4C 4F 47、実際: FF 4C 4F 47');
     });
 });
 

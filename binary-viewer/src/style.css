@@ -394,13 +394,25 @@ body.column-resizing {
   font-weight: normal;
 }
 
+/* 構造パネルの見出し: 列が狭いときはコントロールを折り返す（はみ出して見えなくならないように） */
+.panel h3.structure-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
 /* 構造パネルのコントロール */
 .structure-controls {
-  float: right;
   font-weight: normal;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .structure-controls input[type="search"] {
@@ -663,7 +675,7 @@ body.column-resizing {
   background-color: #fff;
   color: #666;
   cursor: pointer;
-  margin-left: 4px;
+  white-space: nowrap;
 }
 
 .structure-controls button:hover {
@@ -983,6 +995,20 @@ body.column-resizing {
   max-width: 500px;
   text-align: left;
   /* 「項目」「原因」を行に分けて出す */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* パースの警告（パースは続けている。contents の不一致など） */
+.parse-warning {
+  display: none;
+  color: #6d4c00;
+  background-color: #fff8e1;
+  border: 1px solid #ffd54f;
+  border-radius: 4px;
+  padding: 10px 20px;
+  margin: 10px 15px;
+  text-align: left;
   white-space: pre-line;
   overflow-wrap: anywhere;
 }

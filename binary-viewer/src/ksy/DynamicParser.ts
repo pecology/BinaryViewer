@@ -8,6 +8,7 @@ import { loadKsy, hasKsy } from '../ksyStorage';
 import { resolveSchemaReference } from '../schemaTree';
 import type { BinaryInterpretType, InterpretOptions } from '../BinaryInterpretType';
 import { BytesHexEncoding, formatInteger } from '../BinaryInterpretType';
+import { evaluateExpression, isTruthy, ExpressionError } from './ExpressionEvaluator';
 import type {
     KsySchema,
     KsyField,
@@ -447,7 +448,7 @@ function toKsyParseError(e: unknown, context: ParseContext, name: string, offset
  * フィールドをパースしてBinaryRangeを返す
  */
 function parseField(context: ParseContext, field: KsyField & { if?: string }): BinaryRange[] {
-    if (field.if && !evaluateCondition(context, field.if)) {
+    if (field.if && !evaluateCondition(context, field.if, field.id)) {
         return [];
     }
 
@@ -535,8 +536,9 @@ function parseSingleField(
         // contents検証（型ガードを使用）
         if (isContentsField(field)) {
             if (!arraysEqual(data, new Uint8Array(field.contents))) {
+                const toHex = (bytes: Iterable<number>) => Array.from(bytes, b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
                 context.warnings.push(
-                    `Field "${displayName}": expected contents [${field.contents.join(', ')}] but got [${Array.from(data).join(', ')}]`
+                    `項目 "${displayName}"（オフセット 0x${startOffset.toString(16).toUpperCase()}）の値が contents と違います（期待: ${toHex(field.contents)}、実際: ${toHex(data)}）`
                 );
             }
         }
@@ -701,38 +703,16 @@ function resolveExpr(context: ParseContext, expr: number | string, label = '式'
 
 /**
  * 条件式（if）を評価
+ * 自前の評価器（ExpressionEvaluator）で評価し、JavaScript としては実行しない。
+ * 評価できない式は「成り立たない」として扱い、警告に理由を残す。
  */
-function evaluateCondition(context: ParseContext, expr: string): boolean {
+function evaluateCondition(context: ParseContext, expr: string, fieldId: string): boolean {
     if (!expr) return true;
-
-    // KSYの論理演算子をJSの演算子に変換
-    let jsExpr = expr
-        .replace(/\band\b/g, '&&')
-        .replace(/\bor\b/g, '||')
-        .replace(/\bnot\b/g, '!');
-
-    // `if` や `in` などの予約語、またはハイフンを含むフィールド名は
-    // そのまま JavaScript の識別子にできないため、安全なエイリアスに置換する。
-    const aliases = Object.entries(context.values).map(([key, _value], index) => {
-        const safeBase = key.replace(/[^A-Za-z0-9_$]/g, '_') || `field_${index}`;
-        return [key, `__field_${safeBase}_${index}`] as const;
-    });
-
-    const aliasMap = Object.fromEntries(aliases);
-    const safeNames = Object.values(aliasMap);
-    const safeValues = Object.values(context.values);
-
-    for (const [key, alias] of aliases) {
-        const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const pattern = new RegExp(`(^|[^A-Za-z0-9_$])(${escaped})(?=$|[^A-Za-z0-9_$])`, 'g');
-        jsExpr = jsExpr.replace(pattern, (_match, prefix) => `${prefix}${alias}`);
-    }
-
     try {
-        const func = new Function(...safeNames, `return !!(${jsExpr});`);
-        return func(...safeValues);
+        return isTruthy(evaluateExpression(expr, context.values));
     } catch (e) {
-        console.warn(`Failed to evaluate condition: ${expr} -> ${jsExpr}`, e);
+        const reason = e instanceof ExpressionError ? e.message : String(e);
+        context.warnings.push(`項目 "${fieldId}" の if: ${expr} を評価できないため、読みませんでした（${reason}）`);
         return false;
     }
 }

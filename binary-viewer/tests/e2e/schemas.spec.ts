@@ -86,6 +86,47 @@ test('GUI ビルダーで編集して保存しても、types とスキーマ全�
     expect(saved).toContain('doc: 説明書用のセンサーログ形式');
 });
 
+test('GUI ビルダーで編集して保存しても、meta の file-extension・encoding は残る', async ({ page }) => {
+    await openApp(page, { t: 'meta:\n  id: t\n  endian: le\n  file-extension: [bin, dat]\n  encoding: utf-8\nseq:\n  - id: a\n    type: u1\n' });
+    await openManager(page, 't');
+    await page.locator('#ksy-tab-gui').click();
+    const row = page.locator('#ksy-gui-fields .gui-field-row').first();
+    await row.locator('.field-id').fill('b');
+    await page.locator('#ksy-save-btn').click();
+
+    const saved = (await storage(page))['binary-viewer:ksy:t'];
+    expect(saved).toContain('id: b');
+    expect(saved).toContain('file-extension: [bin, dat]');
+    expect(saved).toContain('encoding: utf-8');
+});
+
+test('「+ 新規作成」は、未保存の編集があれば確認し、キャンセルすると編集を残す', async ({ page }) => {
+    await openApp(page);
+    await openManager(page, 'センサーログ');
+    const editor = page.locator('#ksyText');
+    const edited = (await editor.inputValue()).replace('id: count', 'id: edited-count');
+    await editor.fill(edited);
+
+    // キャンセル → 編集が残る
+    page.removeAllListeners('dialog');
+    const messages: string[] = [];
+    page.once('dialog', dialog => { messages.push(dialog.message()); void dialog.dismiss(); });
+    await page.locator('#ksy-new-btn').click();
+    await expect.poll(() => messages.length).toBe(1);
+    expect(messages[0]).toContain('変更内容が失われます');
+    await expect(editor).toHaveValue(edited);
+    await expect(page.locator('#ksy-save-name')).toHaveValue(SENSOR_LOG_NAME);
+
+    // OK → テンプレートに置き換わる。テンプレートのままもう一度押しても確認しない
+    page.on('dialog', dialog => { messages.push(dialog.message()); void dialog.accept(); });
+    await page.locator('#ksy-new-btn').click();
+    await expect(editor).not.toHaveValue(edited);
+    await expect(page.locator('#ksy-save-name')).toHaveValue('');
+    expect(messages).toHaveLength(2);
+    await page.locator('#ksy-new-btn').click();
+    expect(messages).toHaveLength(2);
+});
+
 test('GUI ビルダーで型を打ち直しても、size は消えない', async ({ page }) => {
     await openApp(page, { t: 'meta:\n  id: t\nseq:\n  - id: name\n    type: str\n    size: 4\n' });
     await openManager(page, 't');

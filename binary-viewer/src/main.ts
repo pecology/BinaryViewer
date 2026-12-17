@@ -2,7 +2,7 @@ import './style.css'
 // localStorage の古いキーを新しいキーへ移すため、ほかのモジュールより先に読み込む
 import { storageKey } from './storageKeys.ts'
 import { parseKsySchema, parseBinary, type ParseFailure } from './ksy/DynamicParser.ts'
-import { convertSchemaTextToCsv, convertSchemaTextToYaml, extractNonGuiSchemaYaml } from './ksy/CsvSchema.ts'
+import { convertSchemaTextToCsv, convertSchemaTextToYaml, extractNonGuiMetaYaml, extractNonGuiSchemaYaml } from './ksy/CsvSchema.ts'
 import { saveKsy, loadKsy, deleteKsy, listKsyNames, hasKsy, exportSchemaBundle, importSchemaBundle, getBundleSchemas, renameKsy, isKsyPart, setKsyPart, loadSchemaOrder, saveSchemaOrder } from './ksyStorage.ts'
 import { saveExtensionMapping, getParserForExtension, getExtensionFromFileName, getAllExtensionMappings, removeExtensionMapping, replaceParserInMappings, NO_PARSER, type ParserType } from './extensionMapping.ts'
 import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
@@ -93,6 +93,8 @@ interface DumpLogRecord {
     error?: string;
     /** パースが途中で失敗したときの内容（result には失敗した所までの結果が入る） */
     failure?: ParseFailure;
+    /** パースの警告 */
+    warnings?: string[];
 }
 
 const defaultDumpLogSplitPattern = String.raw`\[\d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{2}:\d{2}(?:\.\d{1,3})?\]`;
@@ -220,6 +222,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
           </div>
       </div>
       <div id="error-message" class="error-message"></div>
+      <div id="parse-warning" class="parse-warning" role="status"></div>
     </div>
         <div id="dump-log-panel" class="panel dump-log-panel" data-column="dump-log" hidden>
             <h3>データ一覧</h3>
@@ -238,7 +241,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       </div>
     </div>
     <div class="panel structure-panel" data-column="structure">
-            <h3>構造 <span class="structure-controls"><select id="structure-search-mode" title="項目名で探すか、値で探すか" aria-label="検索の対象"><option value="name">名前</option><option value="value">値</option></select><input id="structure-search-input" type="search" placeholder="名前で検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="highlight-color-btn" type="button" title="ハイライトの色を設定" aria-haspopup="dialog" aria-expanded="false">🎨 色</button><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
+            <h3 class="structure-header">構造 <span class="structure-controls"><select id="structure-search-mode" title="項目名で探すか、値で探すか" aria-label="検索の対象"><option value="name">名前</option><option value="value">値</option></select><input id="structure-search-input" type="search" placeholder="名前で検索" aria-label="構造を検索"><label class="structure-doc-toggle" title="各項目の説明を項目名の下に表示"><input type="checkbox" id="show-doc-checkbox"> 説明</label><select id="value-radix-select" title="整数・バイト列の表示形式" aria-label="値の表示形式"><option value="auto">既定</option><option value="10">10進</option><option value="16">16進</option></select><select id="string-encoding-select" title="文字列の表示に使う文字コード（既定: 各スキーマの encoding どおり）" aria-label="文字列の文字コード"><option value="">文字: 既定</option><option value="UTF-8">UTF-8</option><option value="SJIS">Shift_JIS</option><option value="EUC-JP">EUC-JP</option><option value="ASCII">ASCII</option><option value="UTF-16LE">UTF-16LE</option><option value="UTF-16BE">UTF-16BE</option><option value="ISO-8859-1">Latin-1</option></select><button id="highlight-color-btn" type="button" title="ハイライトの色を設定" aria-haspopup="dialog" aria-expanded="false">🎨 色</button><button id="expand-all-btn" title="全て開く">▼ 全開</button><button id="collapse-all-btn" title="全て閉じる">▶ 全閉</button></span></h3>
       <div class="details-wrapper"></div>
     </div>
   </div>
@@ -793,6 +796,27 @@ function moveKsyListItem(path: string, delta: -1 | 1): void {
     updateParserSelect();
 }
 
+/**
+ * エディタの内容を別のもので置き換える前に、未保存の変更があれば破棄してよいか確認する
+ * @param nextName これから開くスキーマ名（今と同じ名前なら確認しない）。新規作成なら null
+ * @returns 置き換えてよいなら true
+ */
+function confirmDiscardKsyEdits(nextName: string | null): boolean {
+    const currentName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim();
+    const currentContent = document.querySelector<HTMLTextAreaElement>('#ksyText')!.value;
+    if (nextName !== null && currentName === nextName) return true;
+    if (currentContent.trim() === '') return true;
+
+    // 保存済みならその内容、名前が無ければ新規作成のテンプレートと比べる
+    // 保存時は前後の空白を除いて保存するため、比較も前後の空白を除いて行う
+    const originalContent = currentName ? loadKsy(currentName) : NEW_KSY_TEMPLATE;
+    // GUIビルダーでの編集はテキストエリアに出ないので、GUI側の変更も確認する
+    const hasChanges = originalContent?.trim() !== currentContent.trim()
+        || (typeof (window as any).hasUnsavedGuiChanges === 'function' && (window as any).hasUnsavedGuiChanges());
+    if (!hasChanges) return true;
+    return confirm(`「${currentName || '新規スキーマ'}」の変更内容が失われます。破棄してよろしいですか？`);
+}
+
 /** 一覧でクリックしたスキーマをエディタに読み込む */
 function loadSchemaFromList(item: HTMLLIElement): void {
     const name = item.dataset.name!;
@@ -802,24 +826,8 @@ function loadSchemaFromList(item: HTMLLIElement): void {
     const textArea = document.querySelector<HTMLTextAreaElement>('#ksyText')!;
     const saveNameInput = document.querySelector<HTMLInputElement>('#ksy-save-name')!;
 
-    // 現在編集中のスキーマ名と内容を取得
-    const currentName = saveNameInput.value.trim();
-    const currentContent = textArea.value;
-
     // 別のスキーマをクリックした場合、編集中の内容があるか確認
-    if (currentName !== name && currentContent.trim() !== '') {
-        const originalContent = currentName ? loadKsy(currentName) : null;
-        // GUIビルダーでの編集はテキストエリアに出ないので、GUI側の変更も確認する
-        // 保存時は前後の空白を除いて保存するため、比較も前後の空白を除いて行う
-        const hasChanges = originalContent?.trim() !== currentContent.trim()
-            || (typeof (window as any).hasUnsavedGuiChanges === 'function' && (window as any).hasUnsavedGuiChanges());
-
-        if (hasChanges) {
-            if (!confirm(`「${currentName || '新規スキーマ'}」の変更内容が失われます。破棄してよろしいですか？`)) {
-                return;
-            }
-        }
-    }
+    if (!confirmDiscardKsyEdits(name)) return;
 
     textArea.value = content;
     saveNameInput.value = name;
@@ -1085,6 +1093,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.querySelector<HTMLButtonElement>('#ksy-new-btn')!.addEventListener('click', () => {
+    if (!confirmDiscardKsyEdits(null)) return;
     document.querySelector<HTMLInputElement>('#ksy-save-name')!.value = '';
     document.querySelector<HTMLInputElement>('#ksy-part-checkbox')!.checked = false;
     document.querySelector<HTMLTextAreaElement>('#ksyText')!.value = NEW_KSY_TEMPLATE;
@@ -1301,16 +1310,24 @@ attachTooltip(document.querySelector<HTMLElement>('#hex-table')!, (target) => {
     return { anchor: cell, content: { title: deepest.name, body } };
 });
 
-/** 表示オプションを変えたとき、再パースはせず構造ツリーだけ描き直す（開閉とスクロール位置は保つ） */
+/** 表示オプションを変えたとき、再パースはせず構造ツリーだけ描き直す（開閉・スクロール位置・ハイライトは保つ） */
 function redrawStructureTree(): void {
     if (!currentParseResult) return;
 
     const wrapper = document.querySelector<HTMLDivElement>('.details-wrapper')!;
     const accordionState = saveAccordionState();
     const scrollTop = wrapper.scrollTop;
+    // 同じ結果を描き直すだけなので、項目は data-path で対応する
+    const highlights = new Map(
+        [...wrapper.querySelectorAll<HTMLElement>('details[data-path]:not([data-highlight="0"])')]
+            .map(details => [details.dataset.path!, details.dataset.highlight!] as const));
     wrapper.innerHTML = toStructureHtmlString(currentParseResult);
     scheduleStickySummaryOffsets();
     restoreAccordionState(accordionState);
+    for (const [path, level] of highlights) {
+        const details = wrapper.querySelector<HTMLElement>(`details[data-path="${path}"]`);
+        if (details) details.dataset.highlight = level;
+    }
     wrapper.scrollTop = scrollTop;
     updateStructureSearch();
 }
@@ -1841,13 +1858,11 @@ document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('c
             // 編集中のスキーマ名を渡し、type のグループ名を省略した参照も解決できるようにする
             const editingName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim() || undefined;
             const result = parseBinary(editableData.buffer as ArrayBuffer, schema, editingName);
-            if (result.warnings.length > 0) {
-                console.warn('Parse warnings:', result.warnings);
-            }
             if (editingName) result.root.name = editingName;
             currentParseResult = result.root;
             displayParseResult(result.root);
             if (result.error) showParseFailure(result.error);
+            showParseWarnings(result.warnings);
         } catch (e) {
             showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -1965,13 +1980,26 @@ function showParseFailure(failure: ParseFailure, prefix = ''): void {
     errorDetails.querySelector<HTMLElement>(':scope > summary')?.scrollIntoView({ block: 'center' });
 }
 
-// エラーメッセージをクリアする関数
+/** パースの警告（contents の不一致、評価できない if など。パースは続けている）を表示する */
+function showParseWarnings(warnings: string[], prefix = ''): void {
+    const warningDiv = document.querySelector<HTMLDivElement>('#parse-warning')!;
+    if (warnings.length === 0) {
+        warningDiv.textContent = '';
+        warningDiv.style.display = 'none';
+        return;
+    }
+    warningDiv.textContent = [`${prefix}パースの警告（${warnings.length} 件）`, ...warnings.map(w => `・${w}`)].join('\n');
+    warningDiv.style.display = 'block';
+}
+
+// エラーメッセージ（とパースの警告）をクリアする関数
 function clearError(): void {
     const errorDiv = document.querySelector<HTMLDivElement>('#error-message');
     if (errorDiv) {
         errorDiv.textContent = '';
         errorDiv.style.display = 'none';
     }
+    showParseWarnings([]);
 }
 
 // パースして表示する関数
@@ -2001,10 +2029,11 @@ async function parseAndDisplay(): Promise<void> {
     const parserType = getCurrentParserValue();
     
     try {
-        const { root, error } = parseData(editableData, parserType);
+        const { root, error, warnings } = parseData(editableData, parserType);
         currentParseResult = root;
         displayParseResult(root);
         if (error) showParseFailure(error);
+        showParseWarnings(warnings);
     } catch (e) {
         showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -2014,12 +2043,14 @@ async function parseAndDisplay(): Promise<void> {
 interface ParsedData {
     root: BinaryRange;
     error?: ParseFailure;
+    /** パースの警告（パースは続けている） */
+    warnings: string[];
 }
 
 function parseData(data: Uint8Array, parserType: ParserType): ParsedData {
     if (parserType === NO_PARSER) {
         // パーサーなし: データ全体を1項目として、Hex だけ見られるようにする
-        return { root: new BinaryRange(data, 'データ（パーサーなし）', null) };
+        return { root: new BinaryRange(data, 'データ（パーサーなし）', null), warnings: [] };
     }
 
     if (parserType.startsWith('ksy:')) {
@@ -2031,12 +2062,9 @@ function parseData(data: Uint8Array, parserType: ParserType): ParsedData {
         const schema = parseKsySchema(ksyContent);
         const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
         const result = parseBinary(buffer, schema, ksyName);
-        if (result.warnings.length > 0) {
-            console.warn('Parse warnings:', result.warnings);
-        }
         // パーサーの id は保存名にそろえる（構造ツリーの一番上に保存名を出す）
         result.root.name = ksyName;
-        return { root: result.root, error: result.error };
+        return { root: result.root, error: result.error, warnings: result.warnings };
     }
 
     throw new Error('不明なパーサータイプ');
@@ -2149,9 +2177,10 @@ function ensureDumpLogRecordParsed(record: DumpLogRecord): void {
     if (!record.data) return;
 
     try {
-        const { root, error } = parseData(record.data, getCurrentParserValue());
+        const { root, error, warnings } = parseData(record.data, getCurrentParserValue());
         record.result = root;
         record.failure = error;
+        record.warnings = warnings;
         if (error) record.error = formatParseFailure(error);
     } catch (error) {
         record.error = `スキーマを読めません: ${error instanceof Error ? error.message : String(error)}`;
@@ -2263,7 +2292,12 @@ function selectDumpLogRecord(index: number): void {
 
     selectedDumpLogRecord = index;
     // 選択した時点で初めてデコード・パースする
+    const searchableBefore = getDumpLogRecordStatus(record) + getDumpLogRecordMeta(record);
     ensureDumpLogRecordParsed(record);
+    // 状態（未解析 → 成功 / エラー）やバイト数が変わったら、絞り込みをやり直す
+    if (getDumpLogRecordStatus(record) + getDumpLogRecordMeta(record) !== searchableBefore) {
+        dumpLogFilteredIndicesCache = null;
+    }
     renderDumpLogRecords();
     updateDumpLogSummary();
     editableData = record.data ?? null;
@@ -2276,6 +2310,7 @@ function selectDumpLogRecord(index: number): void {
         clearError();
         displayParseResult(record.result);
         if (record.failure) showParseFailure(record.failure, `レコード (行 ${record.lineNumber}): `);
+        showParseWarnings(record.warnings ?? [], `レコード (行 ${record.lineNumber}): `);
     } else {
         clearDisplayedParseResult();
         showError(`レコード (行 ${record.lineNumber}): ${record.error ?? '解析できません'}`);
@@ -2326,10 +2361,12 @@ async function reparseAfterEdit(): Promise<void> {
         record.data = new Uint8Array(editableData);
         record.error = undefined;
         record.failure = undefined;
+        record.warnings = undefined;
         try {
-            const { root, error } = parseData(record.data, getCurrentParserValue());
+            const { root, error, warnings } = parseData(record.data, getCurrentParserValue());
             record.result = root;
             record.failure = error;
+            record.warnings = warnings;
             if (error) record.error = formatParseFailure(error);
         } catch (error) {
             record.result = undefined;
@@ -2342,6 +2379,7 @@ async function reparseAfterEdit(): Promise<void> {
             currentParseResult = record.result;
             displayParseResult(record.result);
             if (record.failure) showParseFailure(record.failure, `レコード (行 ${record.lineNumber}): `);
+            showParseWarnings(record.warnings ?? [], `レコード (行 ${record.lineNumber}): `);
         } else {
             clearDisplayedParseResult();
             showError(`レコード (行 ${record.lineNumber}): ${record.error}`);
@@ -2406,6 +2444,7 @@ function displayParseResult(parseResult: BinaryRange): void {
         }
 
         document.querySelector<HTMLDivElement>('#hex-table')!.innerHTML = toHexTableHtmlString(parseResult, pagingIndex);
+        refreshHexHighlight();
 
         document.querySelector<HTMLDivElement>('#display-range-text')!.innerHTML = `(${pagingIndex * bytesPerPage} ~ ${(pagingIndex + 1) * bytesPerPage - 1}byte)`
     });
@@ -2438,6 +2477,7 @@ function displayParseResult(parseResult: BinaryRange): void {
         pagingInput.max = maxPage.toString();
         pagingInput.value = adjustedPage.toString();
         document.querySelector<HTMLDivElement>('#hex-table')!.innerHTML = toHexTableHtmlString(parseResult, adjustedPage);
+        refreshHexHighlight();
         document.querySelector<HTMLDivElement>('#display-range-text')!.innerHTML = `(${adjustedPage * bytesPerPage} ~ ${(adjustedPage + 1) * bytesPerPage - 1}byte)`;
     });
 }
@@ -3100,8 +3140,9 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
     // GUIビルダーには meta.id の入力欄がないため、YAMLの meta.id を覚えておき、YAMLへ戻すときにそのまま書き出す
     // （スキーマ名の欄は保存先の名前なので、meta.id で上書きしない）
     let guiMetaId: string | null = null;
-    // 文字コードは構造ビューで切り替えるので GUI には欄を置かない。YAML の meta.encoding はそのまま書き戻す
-    let guiMetaEncoding: string | null = null;
+    // meta のうち GUI に欄が無いもの（encoding・file-extension など）。YAML へ戻すときに meta の後ろへそのまま付ける
+    // （文字コードは構造ビューで切り替えるので GUI には欄を置かない）
+    let guiMetaExtraYaml = '';
     // GUIビルダーで編集しない部分（トップレベルの doc と types）。YAMLへ戻すときに後ろへそのまま付ける（付けないと types が消える）
     let guiExtraYaml = '';
     // GUIビルダーでの編集はYAMLのテキストエリアに反映されないため、
@@ -3115,20 +3156,20 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
     (window as any).syncYamlToGui = () => {
         // YAMLからGUIへ同期
         guiMetaId = null;
-        guiMetaEncoding = null;
+        guiMetaExtraYaml = '';
         guiExtraYaml = '';
         try {
             const yamlText = ksyTextArea!.value.trim();
             if (yamlText) {
                 const schema = parseKsySchema(yamlText);
                 guiExtraYaml = extractNonGuiSchemaYaml(yamlText);
+                guiMetaExtraYaml = extractNonGuiMetaYaml(yamlText);
 
                 // メタ情報の同期
                 guiMetaId = schema.meta.id || null;
                 if (guiEndianSelect && schema.meta.endian) {
                     guiEndianSelect.value = schema.meta.endian;
                 }
-                guiMetaEncoding = schema.meta.encoding ?? null;
 
                 // フィールドの同期
                 if (schema.seq && Array.isArray(schema.seq)) {
@@ -3455,8 +3496,8 @@ if (tabRaw && tabGui && rawEditor && guiEditor && guiFieldsContainer && guiAddFi
         let yaml = `meta:
   id: ${toYamlScalar(id)}
   endian: ${endian}`;
-        if (guiMetaEncoding) {
-            yaml += `\n  encoding: ${guiMetaEncoding}`;
+        if (guiMetaExtraYaml) {
+            yaml += `\n${guiMetaExtraYaml.replace(/\n$/, '')}`;
         }
         yaml += `\nseq:\n`;
 

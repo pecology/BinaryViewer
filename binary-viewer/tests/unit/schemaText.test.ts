@@ -8,6 +8,7 @@ import {
     convertSchemaTextToCsv,
     convertSchemaTextToYaml,
     csvToSchemaObject,
+    extractNonGuiMetaYaml,
     extractNonGuiSchemaYaml,
     isCsvSchemaText,
     parseCsv,
@@ -89,6 +90,13 @@ describe('GUI ビルダーで扱わない部分の抜き出し', () => {
 
     it('doc も types も無ければ空文字', () => {
         expect(extractNonGuiSchemaYaml('meta:\n  id: t\nseq:\n  - id: a\n    type: u1\n')).toBe('');
+    });
+
+    it('meta は id・endian 以外（encoding・file-extension など）を残す', () => {
+        const text = 'meta:\n  id: t\n  endian: be\n  file-extension: [bin, dat]\n  encoding: utf-8\nseq:\n  - id: a\n    type: u1\n';
+        const extra = extractNonGuiMetaYaml(text);
+        expect(parseYaml(`meta:\n${extra}`)['meta']).toEqual({ 'file-extension': ['bin', 'dat'], encoding: 'utf-8' });
+        expect(extractNonGuiMetaYaml('meta:\n  id: t\n  endian: le\nseq: []\n')).toBe('');
     });
 });
 

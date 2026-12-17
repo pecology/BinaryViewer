@@ -48,6 +48,42 @@ test('構造の項目をクリックすると、Hex の同じ範囲に深さに�
     await expect(hexCell(page, 6)).toHaveAttribute('data-highlight', '0');
 });
 
+test('Hex のページを切り替えても、戻ったときに Hex のハイライトが残る', async ({ page }) => {
+    // 1 ページを 256 バイトにして、収まらないよう後ろに 0 を足す（足した分は未解析データになる）
+    await inputHex(page, `${SENSOR_LOG_HEX} ${Array(300).fill('00').join(' ')}`);
+    await page.locator('#bytes-per-page-select').selectOption('256');
+    await expect(hexCell(page, 256)).toHaveCount(0);
+    await expandAll(page);
+    await structureItem(page, '0.2.0.0.1').locator(':scope > summary').click();
+    await expect(hexCell(page, 10)).toHaveAttribute('data-highlight', '4');
+
+    const pageInput = page.locator('#paging-index-input');
+    await pageInput.fill('1');
+    await expect(hexCell(page, 256)).toHaveCount(1);
+    await pageInput.fill('0');
+    await expect(hexCell(page, 10)).toHaveAttribute('data-highlight', '4');
+    await expect(hexCell(page, 8)).toHaveAttribute('data-highlight', '3');
+
+    // 1 ページのバイト数を変えても残る
+    await page.locator('#bytes-per-page-select').selectOption('512');
+    await expect(hexCell(page, 300)).toHaveCount(1);
+    await expect(hexCell(page, 10)).toHaveAttribute('data-highlight', '4');
+});
+
+test('値の表示形式を切り替えても、構造と Hex のハイライトが残る', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expandAll(page);
+    await structureItem(page, '0.2.0.0.1').locator(':scope > summary').click();
+    await expect(structureItem(page, '0.2.0.0.1')).toHaveAttribute('data-highlight', '4');
+
+    await page.locator('#value-radix-select').selectOption('16');
+    await expect(structureItem(page, '0.2.0.0.1')).toContainText('0x');
+    await expect(structureItem(page, '0.2.0.0.1')).toHaveAttribute('data-highlight', '4');
+    await expect(structureItem(page, '0.2.0')).toHaveAttribute('data-highlight', '2');
+    await expect(structureItem(page, '0.1')).toHaveAttribute('data-highlight', '0');
+    await expect(hexCell(page, 10)).toHaveAttribute('data-highlight', '4');
+});
+
 test('Hex をクリックすると、同じ範囲の一番内側の項目まで開いてフォーカスし、↓ で次の項目へ移れる（要望 10）', async ({ page }) => {
     await inputHex(page, SENSOR_LOG_HEX);
     // 何も開いていない状態から、2 件目の temperature（オフセット 22）をクリック
@@ -103,6 +139,37 @@ test('パースに失敗すると、場所・オフセット・原因と、失�
     await expect(structureItem(page, '0.2.0.1')).toContainText('"ROOM-A"');
 });
 
+test('contents が違うと、パースは続けたうえで画面に警告を出す（直すと消える）', async ({ page }) => {
+    const warning = page.locator('#parse-warning');
+    await inputHex(page, `FF${SENSOR_LOG_HEX.slice(2)}`);
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText('magic');
+    await expect(warning).toContainText('期待: 53 4C 4F 47、実際: FF 4C 4F 47');
+    await expect(structureItem(page, '0.2')).toHaveCount(1);
+
+    await inputHex(page, SENSOR_LOG_HEX);
+    await expect(warning).toBeHidden();
+});
+
+test('構造の列が 360px でも、見出しの検索欄・ボタンがはみ出さない', async ({ page }) => {
+    await inputHex(page, SENSOR_LOG_HEX);
+    const panel = page.locator('[data-column="structure"]');
+    await panel.evaluate(element => {
+        element.style.flex = '0 0 360px';
+        element.style.width = '360px';
+    });
+    const overflow = await panel.evaluate(element => {
+        const header = element.querySelector('h3')!.getBoundingClientRect();
+        return [...element.querySelectorAll<HTMLElement>('.structure-controls > *')]
+            .map(control => ({ control, rect: control.getBoundingClientRect() }))
+            .filter(({ control, rect }) => rect.left < header.left || rect.right > header.right
+                // ボタンの文字は 1 行に収める
+                || (control.tagName === 'BUTTON' && control.scrollHeight > 30))
+            .map(({ control }) => control.id || control.className);
+    });
+    expect(overflow).toEqual([]);
+});
+
 test('直したデータを入れ直すと、エラー表示は消える', async ({ page }) => {
     await inputHex(page, SENSOR_LOG_HEX.split(' ').slice(0, 26).join(' '));
     await expect(page.locator('#error-message')).toContainText('データが足りません');
@@ -150,6 +217,24 @@ test('表で表示: 入れ子の列を展開でき、行のダブルクリック
     await expect(table).toBeHidden();
     expect(await focusedStructurePath(page)).toBe('0.2.1');
     await expect(hexCell(page, 20)).toHaveAttribute('data-highlight', '2');
+});
+
+test('複数データ解析: 状態で絞り込んだあと、レコードを開いて状態が変わると一覧も更新する', async ({ page }) => {
+    await page.locator('#dump-log-mode').check();
+    await page.getByRole('radio', { name: 'テキスト' }).check();
+    const log = [1, 2, 3].map(n => `[2026/12/17 10:00:0${n}] 受信 ${n}\n${SENSOR_LOG_HEX}`).join('\n');
+    await page.locator('#hex-text-input').fill(log);
+    const rows = page.locator('#dump-log-records .dump-log-record');
+    await expect(rows).toHaveCount(3);
+    // 1 件目は自動で開くので成功、残りは未解析
+    await expect(page.locator('#dump-log-summary')).toHaveText('3 レコード / 成功 1 / エラー 0');
+
+    // 「未解析」で絞り込むと 2 件目が自動で開いて成功になるので、一覧に残るのは 3 件目だけ
+    await page.locator('#dump-log-filter').fill('未解析');
+    await expect(page.locator('#dump-log-summary')).toHaveText('3 レコード / 成功 2 / エラー 0');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('受信 3');
+    await expect(rows.first()).toContainText('未解析');
 });
 
 test('拡張子の紐付けは、ファイル入力のときだけ表示する（要望 3）', async ({ page }) => {
