@@ -301,7 +301,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
                 <button id="ksy-gui-add-field-btn" style="margin-top: 10px; padding: 6px; border: 1px dashed #999; background: #fff; cursor: pointer; border-radius: 4px;">+ フィールド追加</button>
             </div>
 
-            <button id="ksy-apply-btn" class="ksy-apply-btn" style="display: none;">▶ 適用（保存せずにパース）</button>
           </div>
         </div>
         <div class="ksy-export-import-row">
@@ -1839,37 +1838,6 @@ document.querySelector<HTMLButtonElement>('#ksy-delete-btn')!.addEventListener('
         nameInput.value = '';
         document.querySelector<HTMLTextAreaElement>('#ksyText')!.value = '';
         showToast(`"${name}" を削除しました`, 'success');
-    }
-});
-
-// KSYを適用（保存せずにパース）
-document.querySelector<HTMLButtonElement>('#ksy-apply-btn')!.addEventListener('click', () => {
-    const textArea = document.querySelector<HTMLTextAreaElement>('#ksyText')!;
-    const content = textArea.value.trim();
-    
-    if (!content) {
-        showToast('スキーマ定義を入力してください', 'error');
-        return;
-    }
-    
-    if (editableData) {
-        // 一時的なパース用にパーサー選択を変更せずにパース
-        clearError();
-        try {
-            const schema = parseKsySchema(content);
-            // 編集中のスキーマ名を渡し、type のグループ名を省略した参照も解決できるようにする
-            const editingName = document.querySelector<HTMLInputElement>('#ksy-save-name')!.value.trim() || undefined;
-            const result = parseBinary(editableData.buffer as ArrayBuffer, schema, editingName);
-            if (editingName) result.root.name = editingName;
-            currentParseResult = result.root;
-            displayParseResult(result.root);
-            if (result.error) showParseFailure(result.error);
-            showParseWarnings(result.warnings);
-        } catch (e) {
-            showError(`スキーマを読めません: ${e instanceof Error ? e.message : String(e)}`);
-        }
-    } else {
-        showToast('ファイルを読み込んでください', 'error');
     }
 });
 

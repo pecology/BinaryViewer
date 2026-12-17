@@ -252,6 +252,10 @@ test('表で表示: 入れ子の列を展開でき、行のダブルクリック
     await page.locator('.array-table-btn', { hasText: '3件' }).click();
     const table = page.locator('.array-table');
     await expect(page.locator('.array-table-title')).toContainText('records（3件）');
+    // 緑の見出しは Hex テーブルだけ（表のモーダルの見出しには当たらない）
+    const green = 'rgb(76, 175, 80)';
+    await expect(page.locator('#hex-table thead th').first()).toHaveCSS('background-color', green);
+    await expect(table.locator('thead th').first()).not.toHaveCSS('background-color', green);
 
     // sensor は折りたたまれた 1 列
     const sensorHeader = table.locator('th[data-toggle]');

@@ -4,6 +4,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+    deleteKsy,
     exportSchemaBundle,
     importSchemaBundle,
     isKsyPart,
@@ -42,6 +43,26 @@ describe('スキーマの保存', () => {
         expect(renameKsy('a', 'b').success).toBe(false);
         expect(loadKsy('b')).toBe('2');
         expect(loadKsy('a')).toBe('1');
+    });
+
+    it('削除すると、使われなくなったノード（スキーマ・空になったグループ）を表示順から除く', () => {
+        saveKsy('通信-機器A-ヘッダ', 'x');
+        saveKsy('通信-機器B', 'y');
+        saveKsy('サンプル', 'z');
+        saveSchemaOrder(['サンプル', '通信', '通信-機器B', '通信-機器A', '通信-機器A-ヘッダ']);
+        deleteKsy('通信-機器A-ヘッダ');
+        expect(loadSchemaOrder()).toEqual(['サンプル', '通信', '通信-機器B']);
+    });
+
+    it('名前を変更すると、表示順の位置は引き継ぎ、空になった元のグループは除く', () => {
+        saveKsy('旧-a', 'x');
+        saveKsy('b', 'y');
+        saveSchemaOrder(['旧', '旧-a', 'b']);
+        expect(renameKsy('旧-a', '旧-c').success).toBe(true);
+        expect(loadSchemaOrder()).toEqual(['旧', '旧-c', 'b']);
+        // 別のグループへ移すと、元のグループ「旧」は無くなる（移したスキーマの位置は残る）
+        expect(renameKsy('旧-c', '新-c').success).toBe(true);
+        expect(loadSchemaOrder()).toEqual(['新-c', 'b']);
     });
 });
 

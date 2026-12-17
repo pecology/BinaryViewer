@@ -3,7 +3,7 @@
  */
 
 import { storageKey } from './storageKeys.ts';
-import { getSchemaTreePath } from './schemaTree.ts';
+import { getSchemaTreePath, splitSchemaName, SCHEMA_NAME_SEPARATOR } from './schemaTree.ts';
 import { getAllExtensionMappings, getParserForExtension, saveExtensionMapping, type ParserType } from './extensionMapping.ts';
 
 const KSY_PREFIX = storageKey('ksy:');
@@ -29,6 +29,23 @@ export function saveSchemaOrder(order: string[]): void {
     } catch {
         // 保存できなくても、表示はこのまま
     }
+}
+
+/**
+ * 表示順から、どのスキーマにも使われていないノード（削除・名前変更で無くなったもの）の path を除く
+ * ノードはスキーマそのものか、スキーマ名の途中までの階層（グループ）なので、各スキーマの path の先頭部分を残す
+ */
+export function pruneSchemaOrder(): void {
+    const order = loadSchemaOrder();
+    const used = new Set<string>();
+    for (const name of listKsyNames()) {
+        const segments = splitSchemaName(name);
+        for (let i = 1; i <= segments.length; i++) {
+            used.add(segments.slice(0, i).join(SCHEMA_NAME_SEPARATOR));
+        }
+    }
+    const pruned = order.filter(path => used.has(path));
+    if (pruned.length !== order.length) saveSchemaOrder(pruned);
 }
 
 /** 保存結果 */
@@ -77,6 +94,7 @@ export function loadKsy(name: string): string | null {
 export function deleteKsy(name: string): void {
     localStorage.removeItem(KSY_PREFIX + name);
     localStorage.removeItem(KSY_PART_PREFIX + name);
+    pruneSchemaOrder();
 }
 
 /** スキーマが「選択肢に出さない」か */
@@ -123,16 +141,18 @@ export function renameKsy(oldName: string, newName: string): SaveResult {
     }
     const result = saveKsy(newName, content);
     if (result.success) {
-        // 「選択肢に出さない」フラグも新しい名前に引き継ぐ（deleteKsy で消える前に読む）
+        // 「選択肢に出さない」フラグと表示順も新しい名前に引き継ぐ（deleteKsy で消える・掃除される前に読む）
         const part = isKsyPart(oldName);
+        const order = loadSchemaOrder();
         deleteKsy(oldName);
         setKsyPart(newName, part);
-        // 表示順も引き継ぐ（同じ階層の中での名前変更なら、元の位置のまま）
+        // 同じ階層の中での名前変更なら、元の位置のまま
         const oldPath = getSchemaTreePath(oldName);
-        const order = loadSchemaOrder();
         if (order.includes(oldPath)) {
             saveSchemaOrder(order.map(path => path === oldPath ? getSchemaTreePath(newName) : path));
         }
+        // 空になったグループ（例: 最後のスキーマを別のグループへ移した元のグループ）の path を除く
+        pruneSchemaOrder();
     }
     return result;
 }
