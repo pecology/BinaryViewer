@@ -47,6 +47,8 @@ tsconfig は `strict` + `noUnusedLocals` / `noUnusedParameters` / `erasableSynta
 - `src/columnResizer.ts` — 各列の幅をドラッグで変更する（`data-column` 属性のパネルが対象。幅は localStorage に保存）
 - `src/schemaTree.ts` — スキーマ名を「-」で区切った階層ツリー（パーサー選択とパーサー管理の一覧で使う）
 - `src/tooltip.ts` — 独自ツールチップ（標準の title より早く出す。構造ツリーと Hex テーブルの説明表示に使う）
+- `src/toast.ts` — トースト（完了・エラーの通知。alert の代わりに使う。答えが必要な確認は confirm のまま）
+- `src/hexTableFit.ts` — 列が狭いとき Hex テーブルの文字を小さくする（フォントで幅が変わるので CSS で見積もらず実測する）
 - `src/arrayTable.ts` — 配列（`BinaryRange.isArray`）を表形式で見るモーダル。見えている行だけ描画する
 - `src/main.ts` — UI 全体（約2300行）。`#app` に HTML テンプレートを innerHTML で流し込み、モジュールスコープの変数で状態を持つ。ファイル読込、Hexテーブル（ページング）、構造ツリー（`<details>` アコーディオン）、Hex編集→再パース、KSY管理モーダル、ダンプログ表示（仮想スクロール）を含む
 

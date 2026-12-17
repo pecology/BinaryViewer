@@ -195,24 +195,36 @@ test('構造の列が 360px でも、見出しの検索欄・ボタンがはみ�
     expect(overflow).toEqual([]);
 });
 
-test('Hex の列が狭くても、文字を小さくして 1 行が横スクロールなしで収まる', async ({ page }) => {
+test('Hex の列が狭くても、文字を小さくして 1 行が横スクロールなしで収まる（フォントによらず）', async ({ page }) => {
     await inputHex(page, SENSOR_LOG_HEX);
-    const measure = async (width: number) => page.locator('#hex-table').evaluate((table, panelWidth) => {
+    const hexTable = page.locator('#hex-table');
+    const setPanelWidth = (width: number) => hexTable.evaluate((table, panelWidth) => {
         const panel = table.closest<HTMLElement>('.panel')!;
         panel.style.flex = `0 0 ${panelWidth}px`;
         panel.style.width = `${panelWidth}px`;
+    }, width);
+    const measure = () => hexTable.evaluate(table => {
         const inner = table.querySelector('table')!;
         return {
-            overflow: Math.round(inner.getBoundingClientRect().width) > table.clientWidth - 20,
-            fontSize: parseFloat(getComputedStyle(inner).fontSize),
+            overflow: inner.getBoundingClientRect().width > table.clientWidth - 20 + 0.5,
+            fontSize: parseFloat(inner.style.fontSize || getComputedStyle(inner).fontSize),
         };
-    }, width);
+    });
 
-    const narrow = await measure(360);
-    expect(narrow.overflow).toBe(false);
-    expect(narrow.fontSize).toBeLessThan(16);
-    // 広ければ元の大きさのまま
-    expect((await measure(700)).fontSize).toBe(16);
+    // OS によってフォント（数字の幅）が違うので、幅の広い等幅フォントでも確かめる
+    for (const font of ['', '"Courier New", monospace']) {
+        await page.evaluate(family => { document.body.style.fontFamily = family; }, font);
+        await setPanelWidth(700);
+        await expect.poll(async () => (await measure()).fontSize).toBe(16);
+        await setPanelWidth(360);
+        await expect.poll(measure).toMatchObject({ overflow: false });
+        expect((await measure()).fontSize).toBeLessThan(16);
+    }
+
+    // 表を描き直しても（1 行のバイト数を変えても）合わせ直す
+    await page.locator('#hex-bytes-per-row-select').selectOption('32');
+    await setPanelWidth(600);
+    await expect.poll(measure).toMatchObject({ overflow: false });
 });
 
 test('直したデータを入れ直すと、エラー表示は消える', async ({ page }) => {

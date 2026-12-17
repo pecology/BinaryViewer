@@ -9,6 +9,7 @@ import { setupColumnResizers, applyColumnLayout } from './columnResizer.ts'
 import { buildSchemaTree, walkSchemaTree, getRelativeSchemaName, resolveSchemaReference, splitSchemaName, moveSchemaTreeNode, type SchemaTreeNode } from './schemaTree.ts'
 import { showToast } from './toast.ts'
 import { attachTooltip } from './tooltip.ts'
+import { setupHexTableFit } from './hexTableFit.ts'
 import { setSchemaMetaId, toYamlScalar } from './ksy/SchemaMeta.ts'
 import { openArrayTable } from './arrayTable.ts'
 import { BinaryRange } from './BinaryRange.ts'
@@ -2925,6 +2926,8 @@ const getRangeContainsList = (range: BinaryRange, offset: number, length: number
 
 // 初期化時にHexテーブルと構造ツリーのイベントリスナーを登録
 setupHexTableEventListeners();
+// 列が狭いときは、Hex テーブルの文字を小さくして 1 行を収める
+setupHexTableFit(document.querySelector<HTMLElement>('#hex-table')!);
 setupStructureEventListeners();
 
 
@@ -2960,7 +2963,7 @@ const toHexTableHtmlString = (hexRange: BinaryRange, pageIndex: number = 0): str
     const offset = hexRange.data.byteOffset + (pageIndex * bytesPerPage);
     return `
             <div class="table-wrapper">
-            <table class="table table-sm table-bordered" style="--hex-columns: ${hexBytesPerRow + 1}">
+            <table class="table table-sm table-bordered">
                 <thead>
                     <tr>
                         <th>Pos</th>
